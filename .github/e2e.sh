@@ -10,7 +10,7 @@ echo photo > "$data/photo.txt"
 chown -R 1000:1000 "$data"
 mkdir /mnt/backups
 
-! revive list # not set up yet
+if revive list; then exit 1; fi # not set up yet
 printf '%s\n' box 2 /mnt/backups all '' 1 3 '' | revive setup
 systemctl is-active revive.timer
 test "$(stat -c %a /etc/revive/env)" = 600
@@ -25,7 +25,7 @@ rm -rf "${data:?}"/*
 revive restore shop /root/shop
 test "$(sqlite3 /root/shop/db.sqlite 'SELECT group_concat(a) FROM t')" = first,second
 test "$(stat -c %u /root/shop/photo.txt)" = 1000
-! systemctl start revive # an empty volume must fail loudly
+if revive run -force; then exit 1; fi # an empty volume must fail loudly
 test "$(ls /mnt/backups/box/shop | wc -l)" = 1
 revive list
 revive check
