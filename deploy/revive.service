@@ -1,12 +1,12 @@
 [Unit]
-Description=Leech Seed: back up the apps that are due
+Description=Revive: back up the apps that are due
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=oneshot
-EnvironmentFile=/etc/leechseed/env
-ExecStart=/usr/local/bin/leechseed run
+EnvironmentFile=/etc/revive/env
+ExecStart=/usr/local/bin/revive run
 PrivateTmp=yes
 Nice=10
 IOSchedulingClass=idle

@@ -1,5 +1,5 @@
 # Where the backups go: r2://bucket, or an absolute path for a local folder.
-to: r2://leechseed
+to: r2://revive
 
 # Defaults for every app. An app can set its own.
 every: 14d

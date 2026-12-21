@@ -1,5 +1,5 @@
 [Unit]
-Description=Ask Leech Seed every day which apps are due
+Description=Ask Revive every day which apps are due
 
 [Timer]
 OnCalendar=*-*-* 06:00:00 UTC

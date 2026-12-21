@@ -1,4 +1,4 @@
-# Leech Seed
+# Revive
 
 **Backs up every app on bulbasaur, and proves each backup restores.**
 
@@ -6,7 +6,7 @@ One Go binary and a systemd timer. For each app it copies the whole Docker volum
 
 ## Add an app
 
-Two lines in [`deploy/leechseed.yml`](deploy/leechseed.yml), then run `deploy/install.sh`:
+Two lines in [`deploy/revive.yml`](deploy/revive.yml), then run `deploy/install.sh`:
 
 ```yaml
 apps:
@@ -41,21 +41,21 @@ The timer asks once a day which apps are due. A failed backup is tried again the
 
 ## Install
 
-1. In Cloudflare, create an R2 bucket called `leechseed`, and an API token with **Object Read & Write** on that bucket only.
-2. Run `deploy/install.sh`. The first run creates `/etc/leechseed/env` on the server and stops.
+1. In Cloudflare, create an R2 bucket called `revive`, and an API token with **Object Read & Write** on that bucket only.
+2. Run `deploy/install.sh`. The first run creates `/etc/revive/env` on the server and stops.
 3. Fill in that file. `ALERT_FROM` must be an address on a domain verified in Resend.
 4. Run `deploy/install.sh` again. It checks that the keys can list the bucket, then turns the timer on.
-5. Take the first backup: `systemctl start leechseed`, then `journalctl -u leechseed`.
+5. Take the first backup: `systemctl start revive`, then `journalctl -u revive`.
 
 ## Commands
 
-On the server, load the keys first with `set -a; . /etc/leechseed/env; set +a`.
+On the server, load the keys first with `set -a; . /etc/revive/env; set +a`.
 
 ```sh
-leechseed list                        # backups, and when the next one is due
-leechseed run -force bulto            # back up now, before a risky change
-leechseed check                       # test the newest backup of every app
-leechseed restore bulto /root/bulto   # the newest one, into an empty folder
+revive list                        # backups, and when the next one is due
+revive run -force bulto            # back up now, before a risky change
+revive check                       # test the newest backup of every app
+revive restore bulto /root/bulto   # the newest one, into an empty folder
 ```
 
 `restore` never writes over a live volume. To bring an app back: restore into a new folder, stop the app, move the volume's contents aside, copy the restored files in with `cp -a`, and start the app.
@@ -63,9 +63,9 @@ leechseed restore bulto /root/bulto   # the newest one, into an empty folder
 ## Good to know
 
 - **Apps keep running.** SQLite's backup API takes a consistent copy of a database in use. Databases are copied before the other files, so an upload that a row mentions is normally in the same backup.
-- **Failures send an email,** through Resend. If the timer or the whole server stops, nothing is sent: look at `leechseed list` now and then.
+- **Failures send an email,** through Resend. If the timer or the whole server stops, nothing is sent: look at `revive list` now and then.
 - **R2 only.** Files that an app already keeps in its own R2 bucket are not copied.
-- **Backups are not encrypted by Leech Seed.** They hold the apps' user data, so keep the bucket private.
+- **Backups are not encrypted by Revive.** They hold the apps' user data, so keep the bucket private.
 
 ## Test
 

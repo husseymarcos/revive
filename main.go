@@ -1,4 +1,4 @@
-// Leech Seed backs up every app's data on a schedule, and proves each backup restores.
+// Revive backs up every app's data on a schedule, and proves each backup restores.
 package main
 
 import (
@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const usage = `leechseed [-config file] <command>
+const usage = `revive [-config file] <command>
 
   run [-force] [app...]     back up the apps that are due; -force ignores the interval
   list [app...]             show the backups and when the next one is due
@@ -32,7 +32,7 @@ const usage = `leechseed [-config file] <command>
 const stamp = "20060102T150405Z"
 const suffix = ".tar.gz"
 
-type Seed struct {
+type Reviver struct {
 	*Config
 	Store Store
 	Now   func() time.Time
@@ -46,7 +46,7 @@ type Backup struct {
 
 // Backups lists an app's backups, newest first. Anything else in the bucket is
 // ignored, so it is never pruned either.
-func (s *Seed) Backups(ctx context.Context, app string) ([]Backup, error) {
+func (s *Reviver) Backups(ctx context.Context, app string) ([]Backup, error) {
 	keys, err := s.Store.List(ctx, app)
 	if err != nil {
 		return nil, fmt.Errorf("listing backups: %w", err)
@@ -66,7 +66,7 @@ func (s *Seed) Backups(ctx context.Context, app string) ([]Backup, error) {
 // few seconds after midnight must not push the next one back a whole day.
 func nextDue(last time.Time, every Days) time.Time { return last.Add(every.Duration() - time.Hour) }
 
-func (s *Seed) Run(ctx context.Context, apps []string, force bool) error {
+func (s *Reviver) Run(ctx context.Context, apps []string, force bool) error {
 	var errs []error
 	for _, app := range apps {
 		if err := s.backUp(ctx, app, force); err != nil {
@@ -78,7 +78,7 @@ func (s *Seed) Run(ctx context.Context, apps []string, force bool) error {
 	return errors.Join(errs...)
 }
 
-func (s *Seed) backUp(ctx context.Context, app string, force bool) error {
+func (s *Reviver) backUp(ctx context.Context, app string, force bool) error {
 	a := s.Apps[app]
 	old, err := s.Backups(ctx, app)
 	if err != nil {
@@ -92,7 +92,7 @@ func (s *Seed) backUp(ctx context.Context, app string, force bool) error {
 		}
 	}
 
-	tmp, err := os.MkdirTemp("", "leechseed-")
+	tmp, err := os.MkdirTemp("", "revive-")
 	if err != nil {
 		return err
 	}
@@ -131,8 +131,8 @@ func (s *Seed) backUp(ctx context.Context, app string, force bool) error {
 	return nil
 }
 
-func (s *Seed) check(ctx context.Context, b Backup) (Manifest, error) {
-	dir, err := os.MkdirTemp("", "leechseed-check-")
+func (s *Reviver) check(ctx context.Context, b Backup) (Manifest, error) {
+	dir, err := os.MkdirTemp("", "revive-check-")
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +140,7 @@ func (s *Seed) check(ctx context.Context, b Backup) (Manifest, error) {
 	return s.unpack(ctx, b, dir)
 }
 
-func (s *Seed) unpack(ctx context.Context, b Backup, dir string) (Manifest, error) {
+func (s *Reviver) unpack(ctx context.Context, b Backup, dir string) (Manifest, error) {
 	in, err := s.Store.Get(ctx, b.Key)
 	if err != nil {
 		return nil, err
@@ -149,7 +149,7 @@ func (s *Seed) unpack(ctx context.Context, b Backup, dir string) (Manifest, erro
 	return Unpack(ctx, in, dir)
 }
 
-func (s *Seed) Check(ctx context.Context, apps []string) error {
+func (s *Reviver) Check(ctx context.Context, apps []string) error {
 	var errs []error
 	for _, app := range apps {
 		all, err := s.Backups(ctx, app)
@@ -168,7 +168,7 @@ func (s *Seed) Check(ctx context.Context, apps []string) error {
 	return errors.Join(errs...)
 }
 
-func (s *Seed) List(ctx context.Context, apps []string) error {
+func (s *Reviver) List(ctx context.Context, apps []string) error {
 	for _, app := range apps {
 		all, err := s.Backups(ctx, app)
 		if err != nil {
@@ -188,7 +188,7 @@ func (s *Seed) List(ctx context.Context, apps []string) error {
 	return nil
 }
 
-func (s *Seed) Restore(ctx context.Context, app, dir, key string) error {
+func (s *Reviver) Restore(ctx context.Context, app, dir, key string) error {
 	all, err := s.Backups(ctx, app)
 	if err != nil {
 		return err
@@ -198,7 +198,7 @@ func (s *Seed) Restore(ctx context.Context, app, dir, key string) error {
 		i = slices.IndexFunc(all, func(b Backup) bool { return b.Key == key })
 	}
 	if i < 0 || i >= len(all) {
-		return fmt.Errorf("%s has no such backup: see `leechseed list %s`", app, app)
+		return fmt.Errorf("%s has no such backup: see `revive list %s`", app, app)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -221,8 +221,8 @@ func alert(ctx context.Context, endpoint string, failure error) error {
 		return errors.New("no alert sent: set RESEND_API_KEY, ALERT_FROM and ALERT_TO")
 	}
 	body, _ := json.Marshal(map[string]any{
-		"from": from, "to": []string{to}, "subject": "Leech Seed: a backup failed",
-		"text": failure.Error() + "\n\nIt will try again tomorrow. Logs: journalctl -u leechseed",
+		"from": from, "to": []string{to}, "subject": "Revive: a backup failed",
+		"text": failure.Error() + "\n\nIt will try again tomorrow. Logs: journalctl -u revive",
 	})
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -243,7 +243,7 @@ func alert(ctx context.Context, endpoint string, failure error) error {
 	return nil
 }
 
-func (s *Seed) pick(names []string) ([]string, error) {
+func (s *Reviver) pick(names []string) ([]string, error) {
 	for _, n := range names {
 		if s.Apps[n] == nil {
 			return nil, fmt.Errorf("no app called %q in the config", n)
@@ -264,10 +264,10 @@ func command(ctx context.Context, file, name string, args []string) error {
 	if err != nil {
 		return err
 	}
-	s := &Seed{config, store, time.Now, os.Stdout}
+	s := &Reviver{config, store, time.Now, os.Stdout}
 	if name == "restore" {
 		if len(args) < 2 || len(args) > 3 {
-			return errors.New("usage: leechseed restore <app> <dir> [backup]")
+			return errors.New("usage: revive restore <app> <dir> [backup]")
 		}
 		if _, err := s.pick(args[:1]); err != nil {
 			return err
@@ -296,7 +296,7 @@ func command(ctx context.Context, file, name string, args []string) error {
 }
 
 func main() {
-	file := flag.String("config", "/etc/leechseed/leechseed.yml", "config file")
+	file := flag.String("config", "/etc/revive/revive.yml", "config file")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.Parse()
 	if flag.NArg() == 0 {
@@ -309,10 +309,10 @@ func main() {
 	if err == nil {
 		return
 	}
-	fmt.Fprintln(os.Stderr, "leechseed:", err)
+	fmt.Fprintln(os.Stderr, "revive:", err)
 	if flag.Arg(0) == "run" {
 		if err := alert(context.WithoutCancel(ctx), "https://api.resend.com/emails", err); err != nil {
-			fmt.Fprintln(os.Stderr, "leechseed:", err)
+			fmt.Fprintln(os.Stderr, "revive:", err)
 		}
 	}
 	os.Exit(1)

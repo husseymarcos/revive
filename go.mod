@@ -1,4 +1,4 @@
-module github.com/husseymarcos/leechseed
+module github.com/husseymarcos/revive
 
 go 1.26.0
 

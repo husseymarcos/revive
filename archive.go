@@ -22,7 +22,7 @@ import (
 	"modernc.org/sqlite"
 )
 
-const manifestName = "leechseed.json"
+const manifestName = "revive.json"
 
 // Entry is what the manifest, the archive's last file, records about each file.
 type Entry struct {

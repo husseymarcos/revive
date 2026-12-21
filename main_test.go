@@ -55,13 +55,13 @@ func liveApp(t *testing.T) (string, *sql.DB) {
 	return dir, db
 }
 
-func seed(t *testing.T, dir string, store Store) (*Seed, *time.Time) {
+func reviver(t *testing.T, dir string, store Store) (*Reviver, *time.Time) {
 	now := time.Date(2026, 12, 21, 0, 0, 5, 0, time.UTC)
 	c := &Config{Apps: map[string]*App{"bulto": {Path: dir, Every: 14, Keep: 2, Skip: []string{"cache"}}}}
-	return &Seed{c, store, func() time.Time { return now }, io.Discard}, &now
+	return &Reviver{c, store, func() time.Time { return now }, io.Discard}, &now
 }
 
-func count(t *testing.T, s *Seed) int {
+func count(t *testing.T, s *Reviver) int {
 	t.Helper()
 	all, err := s.Backups(ctx, "bulto")
 	must(t, err)
@@ -78,7 +78,7 @@ func TestBackUpAndRestoreALiveApp(t *testing.T) {
 	for name, store := range map[string]Store{"folder": folderStore(t.TempDir()), "s3": &bucketStore{client, "backups"}} {
 		t.Run(name, func(t *testing.T) {
 			dir, _ := liveApp(t)
-			s, _ := seed(t, dir, store)
+			s, _ := reviver(t, dir, store)
 			must(t, s.Run(ctx, []string{"bulto"}, false))
 			must(t, s.Check(ctx, []string{"bulto"}))
 
@@ -115,7 +115,7 @@ func TestBackUpAndRestoreALiveApp(t *testing.T) {
 
 func TestInterval(t *testing.T) {
 	dir, _ := liveApp(t)
-	s, now := seed(t, dir, folderStore(t.TempDir()))
+	s, now := reviver(t, dir, folderStore(t.TempDir()))
 	start := *now
 	for day := 0; day <= 28; day++ {
 		*now = start.AddDate(0, 0, day).Add(-time.Duration(day%5) * time.Second) // the timer is never exact
@@ -142,7 +142,7 @@ func (b broken) Put(ctx context.Context, key, file string) error {
 func TestABadUploadNeverReplacesAGoodBackup(t *testing.T) {
 	dir, _ := liveApp(t)
 	good := folderStore(t.TempDir())
-	s, now := seed(t, dir, good)
+	s, now := reviver(t, dir, good)
 	s.Apps["bulto"].Keep = 1
 	must(t, s.Run(ctx, []string{"bulto"}, false))
 	*now = now.AddDate(0, 0, 14)
@@ -158,7 +158,7 @@ func TestABadUploadNeverReplacesAGoodBackup(t *testing.T) {
 
 func TestOneBrokenAppDoesNotStopTheOthers(t *testing.T) {
 	dir, _ := liveApp(t)
-	s, _ := seed(t, dir, folderStore(t.TempDir()))
+	s, _ := reviver(t, dir, folderStore(t.TempDir()))
 	s.Apps["aaa"] = &App{Path: filepath.Join(dir, "missing"), Every: 14, Keep: 2}
 	if s.Run(ctx, []string{"aaa", "bulto"}, false) == nil {
 		t.Error("the missing volume went unnoticed")
@@ -172,7 +172,7 @@ func TestPruneLeavesOtherFilesAlone(t *testing.T) {
 	dir, _ := liveApp(t)
 	to := t.TempDir()
 	put(t, filepath.Join(to, "bulto/notes.txt"), "mine")
-	s, now := seed(t, dir, folderStore(to))
+	s, now := reviver(t, dir, folderStore(to))
 	for range 4 {
 		must(t, s.Run(ctx, []string{"bulto"}, true))
 		*now = now.Add(time.Minute)
@@ -185,7 +185,7 @@ func TestPruneLeavesOtherFilesAlone(t *testing.T) {
 	}
 }
 
-// Knowable's vector index needs an extension that Leech Seed doesn't have.
+// Knowable's vector index needs an extension that Revive doesn't have.
 func TestDatabaseWithAnUnknownExtension(t *testing.T) {
 	dir, db := liveApp(t)
 	for _, q := range []string{
@@ -196,14 +196,14 @@ func TestDatabaseWithAnUnknownExtension(t *testing.T) {
 		_, err := db.Exec(q)
 		must(t, err)
 	}
-	s, _ := seed(t, dir, folderStore(t.TempDir()))
+	s, _ := reviver(t, dir, folderStore(t.TempDir()))
 	must(t, s.Run(ctx, []string{"bulto"}, false))
 }
 
 func TestCorruptDatabaseIsReported(t *testing.T) {
 	dir := t.TempDir()
 	put(t, filepath.Join(dir, "database.sqlite"), "SQLite format 3\x00"+strings.Repeat("x", 5000))
-	s, _ := seed(t, dir, folderStore(t.TempDir()))
+	s, _ := reviver(t, dir, folderStore(t.TempDir()))
 	if s.Run(ctx, []string{"bulto"}, false) == nil || count(t, s) != 0 {
 		t.Error("a corrupt database was backed up as good")
 	}
@@ -229,7 +229,7 @@ func TestConfig(t *testing.T) {
 			t.Errorf("accepted %q", bad)
 		}
 	}
-	if _, err := LoadConfig("deploy/leechseed.yml"); err != nil {
+	if _, err := LoadConfig("deploy/revive.yml"); err != nil {
 		t.Error(err)
 	}
 }
