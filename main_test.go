@@ -57,7 +57,7 @@ func liveApp(t *testing.T) (string, *sql.DB) {
 
 func reviver(t *testing.T, dir string, store Store) (*Reviver, *time.Time) {
 	now := time.Date(2026, 12, 21, 0, 0, 5, 0, time.UTC)
-	c := &Config{Apps: map[string]*App{"bulto": {Path: dir, Every: 14, Keep: 2, Skip: []string{"cache"}}}}
+	c := &Config{Machine: "bulbasaur", Apps: map[string]*App{"bulto": {Path: dir, Every: 14, Keep: 2, Skip: []string{"cache"}}}}
 	return &Reviver{c, store, func() time.Time { return now }, io.Discard}, &now
 }
 
@@ -130,6 +130,23 @@ func TestInterval(t *testing.T) {
 	}
 }
 
+func TestMachinesShareABucket(t *testing.T) {
+	dir, _ := liveApp(t)
+	store := folderStore(t.TempDir())
+	a, _ := reviver(t, dir, store)
+	b, _ := reviver(t, dir, store)
+	b.Machine = "ivysaur"
+	must(t, a.Run(ctx, []string{"bulto"}, false))
+	if count(t, b) != 0 {
+		t.Fatal("ivysaur sees bulbasaur's backups")
+	}
+	b.Apps["bulto"].Keep = 1
+	must(t, b.Run(ctx, []string{"bulto"}, true))
+	if count(t, a) != 1 || count(t, b) != 1 {
+		t.Error("one machine touched the other's backups")
+	}
+}
+
 // broken stores an archive cut in half, as an interrupted upload would.
 type broken struct{ folderStore }
 
@@ -171,7 +188,7 @@ func TestOneBrokenAppDoesNotStopTheOthers(t *testing.T) {
 func TestPruneLeavesOtherFilesAlone(t *testing.T) {
 	dir, _ := liveApp(t)
 	to := t.TempDir()
-	put(t, filepath.Join(to, "bulto/notes.txt"), "mine")
+	put(t, filepath.Join(to, "bulbasaur/bulto/notes.txt"), "mine")
 	s, now := reviver(t, dir, folderStore(to))
 	for range 4 {
 		must(t, s.Run(ctx, []string{"bulto"}, true))
@@ -180,7 +197,7 @@ func TestPruneLeavesOtherFilesAlone(t *testing.T) {
 	if count(t, s) != 2 {
 		t.Errorf("%d backups, want 2", count(t, s))
 	}
-	if _, err := os.Stat(filepath.Join(to, "bulto/notes.txt")); err != nil {
+	if _, err := os.Stat(filepath.Join(to, "bulbasaur/bulto/notes.txt")); err != nil {
 		t.Error(err)
 	}
 }
@@ -215,22 +232,28 @@ func TestConfig(t *testing.T) {
 		put(t, file, body)
 		return LoadConfig(file)
 	}
-	c, err := load("to: /b\nevery: 14d\napps:\n  a: {path: /a}\n  b: {path: /b, every: 10d, keep: 3}\n")
+	c, err := load("machine: m\nto: /b\nevery: 14d\napps:\n  a: {path: /a}\n  b: {path: /b, every: 10d, keep: 3}\n")
 	must(t, err)
 	if c.Apps["a"].Every != 14 || c.Apps["a"].Keep != 6 || c.Apps["b"].Every != 10 || c.Apps["b"].Keep != 3 {
 		t.Errorf("%+v %+v", c.Apps["a"], c.Apps["b"])
 	}
 	for _, bad := range []string{
-		"to: /b\nevery: 14\napps: {a: {path: /a}}", "to: /b\nevery: 0d\napps: {a: {path: /a}}",
-		"to: /b\nevry: 14d\napps: {a: {path: /a}}", "to: /b\napps: {a: {path: a}}",
-		"to: /b\napps: {a: {path: /a, keep: -1}}", "to: /b\napps: {../a: {path: /a}}", "to: /b\napps: {a: }",
+		"machine: m\nto: /b\nevery: 14\napps: {a: {path: /a}}", "machine: m\nto: /b\nevery: 0d\napps: {a: {path: /a}}",
+		"machine: m\nto: /b\nevry: 14d\napps: {a: {path: /a}}", "machine: m\nto: /b\napps: {a: {path: a}}",
+		"machine: m\nto: /b\napps: {a: {path: /a, keep: -1}}", "machine: m\nto: /b\napps: {../a: {path: /a}}", "machine: m\nto: /b\napps: {a: }",
 	} {
 		if _, err := load(bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
-	if _, err := LoadConfig("deploy/revive.yml"); err != nil {
-		t.Error(err)
+	if _, err := load("to: /b\napps: {a: {path: /a}}"); err == nil {
+		t.Error("accepted a config with no machine name")
+	}
+	files, _ := filepath.Glob("machines/*.yml")
+	for _, f := range append(files, "deploy/revive.example.yml") {
+		if _, err := LoadConfig(f); err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -243,14 +266,14 @@ func TestAlert(t *testing.T) {
 	}))
 	defer resend.Close()
 	t.Setenv("RESEND_API_KEY", "")
-	if alert(ctx, resend.URL, errors.New("x")) == nil {
+	if alert(ctx, resend.URL, "ivysaur", errors.New("x")) == nil {
 		t.Error("a missing key must be reported")
 	}
 	t.Setenv("RESEND_API_KEY", "key")
 	t.Setenv("ALERT_FROM", "a@example.com")
 	t.Setenv("ALERT_TO", "b@example.com")
-	must(t, alert(ctx, resend.URL, errors.New("bulto: disk full")))
-	if !strings.Contains(got, "Bearer key") || !strings.Contains(got, "bulto: disk full") {
+	must(t, alert(ctx, resend.URL, "ivysaur", errors.New("bulto: disk full")))
+	if !strings.Contains(got, "Bearer key") || !strings.Contains(got, "bulto: disk full") || !strings.Contains(got, "failed on ivysaur") {
 		t.Error(got)
 	}
 }

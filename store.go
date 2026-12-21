@@ -13,9 +13,9 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
-// Store keeps archives under keys like "bulto/20261221T163732Z.tar.gz".
+// Store keeps archives under keys like "bulbasaur/bulto/20261221T163732Z.tar.gz".
 type Store interface {
-	List(ctx context.Context, app string) ([]string, error)
+	List(ctx context.Context, folder string) ([]string, error)
 	Put(ctx context.Context, key, file string) error
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 	Delete(ctx context.Context, key string) error
@@ -52,9 +52,9 @@ type bucketStore struct {
 	bucket string
 }
 
-func (s *bucketStore) List(ctx context.Context, app string) ([]string, error) {
+func (s *bucketStore) List(ctx context.Context, folder string) ([]string, error) {
 	var keys []string
-	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: app + "/"}) {
+	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: folder + "/"}) {
 		if o.Err != nil {
 			return nil, o.Err
 		}
@@ -78,14 +78,14 @@ func (s *bucketStore) Delete(ctx context.Context, key string) error {
 
 type folderStore string
 
-func (s folderStore) List(_ context.Context, app string) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(string(s), app))
+func (s folderStore) List(_ context.Context, folder string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(string(s), folder))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	var keys []string
 	for _, e := range entries {
-		keys = append(keys, app+"/"+e.Name())
+		keys = append(keys, folder+"/"+e.Name())
 	}
 	return keys, err
 }

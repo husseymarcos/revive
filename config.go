@@ -37,13 +37,15 @@ type App struct {
 }
 
 type Config struct {
-	To    string          `yaml:"to"`
-	Every Days            `yaml:"every"`
-	Keep  int             `yaml:"keep"`
-	Apps  map[string]*App `yaml:"apps"`
+	Machine string          `yaml:"machine"`
+	To      string          `yaml:"to"`
+	Every   Days            `yaml:"every"`
+	Keep    int             `yaml:"keep"`
+	Apps    map[string]*App `yaml:"apps"`
 }
 
-var appName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+// slug is what a machine or app name may look like, since both become part of a key.
+var slug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 func LoadConfig(file string) (*Config, error) {
 	raw, err := os.ReadFile(file)
@@ -59,8 +61,11 @@ func LoadConfig(file string) (*Config, error) {
 	if c.To == "" || len(c.Apps) == 0 {
 		return nil, fmt.Errorf("%s: `to` and at least one app are required", file)
 	}
+	if !slug.MatchString(c.Machine) {
+		return nil, fmt.Errorf("%s: `machine` is %q: name this machine with lowercase letters, digits and dashes", file, c.Machine)
+	}
 	for name, a := range c.Apps {
-		if !appName.MatchString(name) {
+		if !slug.MatchString(name) {
 			return nil, fmt.Errorf("%s: app name %q: use lowercase letters, digits and dashes", file, name)
 		}
 		if a == nil || !filepath.IsAbs(a.Path) {

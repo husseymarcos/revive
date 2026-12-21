@@ -3,7 +3,7 @@
 Status: name, mark, palette and voice are locked. There is no product UI, so the exports wait for a page. Icon artwork is AI-drawn direction; redraw professionally before a public launch.
 
 ## Settled decisions
-- **Market and language:** developers who run their own apps on bulbasaur, mostly the owner and coding agents. English.
+- **Market and language:** developers who run their own apps on their own servers, mostly the owner and coding agents. English.
 - **Name:** Revive, after the item that brings a fainted Pokémon back. It names what sets the tool apart: every backup is restored to prove it works. Domain and trademark checks: not done, since it is an internal tool (see open items).
 - **Emoji:** ⛑️ a rescue helmet, worn by a small ghost. Why it fits: the ghost is the app that went down, and the helmet is why it came back.
 - **Personality:** calm and ready, wrapped in a wink. Serious states (a failed backup, a restore in progress) stay plain; brand moments (the README header, a tested backup) carry the ghost.
@@ -44,7 +44,7 @@ Reference: the README headers of bulto, liquida, toro and solarbeam (a centred 1
 ## Copy tone
 Readers are developers and coding agents, sometimes on a bad day. Short, plain and exact: say what happened, then what happens next. No jokes when something failed, no exclamation marks.
 
-- Promise: "Backs up every app on bulbasaur, and proves each backup restores."
+- Promise: "Backs up every app on your server, and proves each backup restores."
 - Success: "bulto: saved, 42 files, restore tested."
 - Failure: "bulto: the uploaded backup does not restore. It will try again tomorrow."
 

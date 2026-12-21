@@ -47,13 +47,14 @@ type Backup struct {
 // Backups lists an app's backups, newest first. Anything else in the bucket is
 // ignored, so it is never pruned either.
 func (s *Reviver) Backups(ctx context.Context, app string) ([]Backup, error) {
-	keys, err := s.Store.List(ctx, app)
+	folder := s.Machine + "/" + app
+	keys, err := s.Store.List(ctx, folder)
 	if err != nil {
 		return nil, fmt.Errorf("listing backups: %w", err)
 	}
 	var out []Backup
 	for _, k := range keys {
-		name, ok := strings.CutSuffix(strings.TrimPrefix(k, app+"/"), suffix)
+		name, ok := strings.CutSuffix(strings.TrimPrefix(k, folder+"/"), suffix)
 		if at, err := time.Parse(stamp, name); ok && err == nil {
 			out = append(out, Backup{k, at})
 		}
@@ -110,7 +111,7 @@ func (s *Reviver) backUp(ctx context.Context, app string, force bool) error {
 	if err != nil {
 		return err
 	}
-	b := Backup{app + "/" + now.Format(stamp) + suffix, now}
+	b := Backup{s.Machine + "/" + app + "/" + now.Format(stamp) + suffix, now}
 	if err := s.Store.Put(ctx, b.Key, file); err != nil {
 		return fmt.Errorf("uploading: %w", err)
 	}
@@ -215,13 +216,13 @@ func (s *Reviver) Restore(ctx context.Context, app, dir, key string) error {
 
 // alert mails a failure through Resend. Without its variables, the failure is
 // only in the exit code and the journal.
-func alert(ctx context.Context, endpoint string, failure error) error {
+func alert(ctx context.Context, endpoint, machine string, failure error) error {
 	key, from, to := os.Getenv("RESEND_API_KEY"), os.Getenv("ALERT_FROM"), os.Getenv("ALERT_TO")
 	if key == "" || from == "" || to == "" {
 		return errors.New("no alert sent: set RESEND_API_KEY, ALERT_FROM and ALERT_TO")
 	}
 	body, _ := json.Marshal(map[string]any{
-		"from": from, "to": []string{to}, "subject": "Revive: a backup failed",
+		"from": from, "to": []string{to}, "subject": "Revive: a backup failed on " + machine,
 		"text": failure.Error() + "\n\nIt will try again tomorrow. Logs: journalctl -u revive",
 	})
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -311,7 +312,11 @@ func main() {
 	}
 	fmt.Fprintln(os.Stderr, "revive:", err)
 	if flag.Arg(0) == "run" {
-		if err := alert(context.WithoutCancel(ctx), "https://api.resend.com/emails", err); err != nil {
+		machine, _ := os.Hostname() // the config itself may be what failed
+		if c, err := LoadConfig(*file); err == nil {
+			machine = c.Machine
+		}
+		if err := alert(context.WithoutCancel(ctx), "https://api.resend.com/emails", machine, err); err != nil {
 			fmt.Fprintln(os.Stderr, "revive:", err)
 		}
 	}
