@@ -1,6 +1,15 @@
-# Revive
+<p align="center">
+  <img src="brand/revive-icon.png" alt="Revive icon: a winking white ghost in a red rescue helmet on sky blue" width="160" />
+</p>
 
-**Backs up every app on bulbasaur, and proves each backup restores.**
+<h1 align="center">Revive</h1>
+
+<p align="center">
+  <strong>Backs up every app on bulbasaur, and proves each backup restores.</strong><br/>
+  Go · SQLite · Cloudflare R2 · systemd
+</p>
+
+---
 
 One Go binary and a systemd timer. For each app it copies the whole Docker volume, databases and uploads, to Cloudflare R2. It then downloads the copy, restores it in a temporary folder and checks every file. Only after that does it delete old backups.
 

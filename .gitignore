@@ -1,3 +1,5 @@
 /revive
 .env
 /env
+# Earlier drafts stay local; their boards are kept.
+/brand/variants/round*/v*.png
