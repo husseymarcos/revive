@@ -187,7 +187,7 @@ func (s *Reviver) List(ctx context.Context, apps []string) error {
 				next = due.Format(time.DateOnly)
 			}
 		}
-		fmt.Fprintf(s.Out, "%s: every %d days, keeps %d, next %s\n", app, s.Apps[app].Every, s.Apps[app].Keep, next)
+		fmt.Fprintf(s.Out, "%s: every %dd, keeps %d, next %s\n", app, s.Apps[app].Every, s.Apps[app].Keep, next)
 		for _, b := range all {
 			fmt.Fprintf(s.Out, "  %s\n", b.Key)
 		}
