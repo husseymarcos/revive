@@ -114,10 +114,10 @@ func TestKeysAreCheckedAsTheyAreTyped(t *testing.T) {
 	}
 	for typed, want := range map[string]string{
 		id: id,
-		"https://" + id + ".r2.cloudflarestorage.com":          id,
+		"https://" + id + ".r2.cloudflarestorage.com":           id,
 		"https://" + id + ".eu.r2.cloudflarestorage.com/revive": id + ".eu",
-		"https://example.com": "",
-		secret:                "",
+		"https://example.com":                                   "",
+		secret:                                                  "",
 	} {
 		if got := accountID.FindString(typed); got != want {
 			t.Errorf("%s: got %q, want %q", typed, got, want)
