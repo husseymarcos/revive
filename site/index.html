@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Revive backups</title>
+<meta name="claude:search" content="Landing page for Revive, a free backup tool for small Linux servers. Glossy, toy-like tiles show how each backup is copied, uploaded, restored and checked, what setup asks, who it suits and how to install it.">
+<meta name="description" content="Revive backs up every app on your server, then restores each backup to prove it works. Free and open source.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#8fd3ff">
+<link rel="canonical" href="https://revivebackups.site/">
+<meta property="og:title" content="Revive: backups that come back">
+<meta property="og:description" content="Backs up every app on your server, then restores each backup to prove it works. Free and open source.">
+<meta property="og:url" content="https://revivebackups.site/">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://revivebackups.site/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="preload" href="fonts/nunito-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- The drawn objects. One light from the top left; every one is reused with <use>. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+<defs>
+  <linearGradient id="gw" x1="0" y1="0" x2="0" y2="1"><stop offset=".3" stop-color="#fff"/><stop offset="1" stop-color="#b9d8f0"/></linearGradient>
+  <linearGradient id="gb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6cc6ff"/><stop offset=".55" stop-color="#1f86dc"/><stop offset="1" stop-color="#0a57a3"/></linearGradient>
+  <linearGradient id="gr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff5c70"/><stop offset=".5" stop-color="#dc0a25"/><stop offset="1" stop-color="#95000f"/></linearGradient>
+  <linearGradient id="gg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#63dc98"/><stop offset=".55" stop-color="#1c9a53"/><stop offset="1" stop-color="#0d5e30"/></linearGradient>
+  <linearGradient id="gi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4f7399"/><stop offset=".5" stop-color="#23405e"/><stop offset="1" stop-color="#0a1b2e"/></linearGradient>
+  <linearGradient id="gs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#fff" stop-opacity=".15"/></linearGradient>
+  <symbol id="tick" viewBox="0 0 96 96"><circle cx="48" cy="48" r="40" fill="url(#gg)"/><ellipse cx="33" cy="23" rx="12" ry="6" fill="url(#gs)" transform="rotate(-28 33 23)"/><path d="M29 50l13 13 25-28" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="db" viewBox="0 0 96 96"><path d="M12 22v52c0 9 16 15 36 15s36-6 36-15V22z" fill="url(#gb)"/><path d="M12 41c0 9 16 15 36 15s36-6 36-15M12 59c0 9 16 15 36 15s36-6 36-15" fill="none" stroke="#063f7a" stroke-opacity=".55" stroke-width="4"/><ellipse cx="48" cy="22" rx="36" ry="15" fill="#a5deff"/><ellipse cx="48" cy="20" rx="28" ry="9.5" fill="#dcf3ff"/><rect x="19" y="43" width="7" height="13" rx="3.5" fill="#fff" fill-opacity=".75" transform="rotate(-8 22 50)"/></symbol>
+  <symbol id="photo" viewBox="0 0 96 96"><rect x="8" y="14" width="80" height="70" rx="17" fill="url(#gw)"/><rect x="17" y="23" width="62" height="50" rx="10" fill="#7fd0ff"/><circle cx="61" cy="38" r="7" fill="#fff"/><path d="M17 66l17-20c3-3 6-3 9 0l12 14 6-6c3-3 5-3 8 0l10 11c0 5-4 8-9 8H26c-5 0-9-3-9-7z" fill="url(#gb)"/><ellipse cx="25" cy="21" rx="11" ry="3.5" fill="#fff"/></symbol>
+  <symbol id="cloud" viewBox="0 0 96 96"><path d="M25 80C11 80 3 71 3 60c0-10 7-18 17-19 2-15 13-25 28-25 13 0 24 8 28 20 10 1 17 10 17 21 0 13-9 23-22 23z" fill="url(#gw)"/><ellipse cx="37" cy="28" rx="11" ry="5" fill="#fff" transform="rotate(-30 37 28)"/><path d="M48 73V46M35 57l13-13 13 13" fill="none" stroke="url(#gb)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/><path d="M48 73V46" stroke="#1f86dc" stroke-width="10" stroke-linecap="round"/></symbol>
+  <symbol id="cloud-down" viewBox="0 0 96 96"><path d="M25 80C11 80 3 71 3 60c0-10 7-18 17-19 2-15 13-25 28-25 13 0 24 8 28 20 10 1 17 10 17 21 0 13-9 23-22 23z" fill="url(#gw)"/><ellipse cx="37" cy="28" rx="11" ry="5" fill="#fff" transform="rotate(-30 37 28)"/><path d="M35 60l13 13 13-13" fill="none" stroke="url(#gb)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/><path d="M48 44v27" stroke="#1f86dc" stroke-width="10" stroke-linecap="round"/></symbol>
+  <symbol id="helmet" viewBox="0 0 96 96"><path d="M14 63C12 35 26 15 49 15s36 20 34 48z" fill="url(#gr)"/><path d="M39 17c0-5 4-8 10-8s10 3 10 8l2 46H37z" fill="#f0263f"/><path d="M41 17c0-3 3-5 6-5l-3 50h-6z" fill="#fff" fill-opacity=".28"/><path d="M4 67c0-6 6-9 13-9h62c7 0 13 3 13 9 0 9-20 15-44 15S4 76 4 67z" fill="url(#gr)"/><path d="M11 64c6-3 20-4 36-4" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="3.5" stroke-linecap="round"/><ellipse cx="26" cy="35" rx="10" ry="5" fill="url(#gs)" transform="rotate(-52 26 35)"/></symbol>
+  <symbol id="bin" viewBox="0 0 96 96"><path d="M17 31h62l-6 50c-1 6-5 9-11 9H34c-6 0-10-3-11-9z" fill="url(#gi)"/><path d="M36 43l3 34M48 43v34M60 43l-3 34" stroke="#0a1b2e" stroke-opacity=".7" stroke-width="5" stroke-linecap="round"/><path d="M36 20c0-8 4-13 12-13s12 5 12 13" fill="none" stroke="#23405e" stroke-width="7"/><rect x="8" y="18" width="80" height="17" rx="8.5" fill="url(#gi)"/><rect x="15" y="21" width="30" height="5" rx="2.5" fill="#fff" fill-opacity=".65"/></symbol>
+  <symbol id="bin-body" viewBox="0 0 96 96"><path d="M17 31h62l-6 50c-1 6-5 9-11 9H34c-6 0-10-3-11-9z" fill="url(#gi)"/><path d="M36 43l3 34M48 43v34M60 43l-3 34" stroke="#0a1b2e" stroke-opacity=".7" stroke-width="5" stroke-linecap="round"/></symbol>
+  <symbol id="bin-lid" viewBox="0 0 96 96"><path d="M36 20c0-8 4-13 12-13s12 5 12 13" fill="none" stroke="#23405e" stroke-width="7"/><rect x="8" y="18" width="80" height="17" rx="8.5" fill="url(#gi)"/><rect x="15" y="21" width="30" height="5" rx="2.5" fill="#fff" fill-opacity=".65"/></symbol>
+  <symbol id="bag" viewBox="0 0 96 96"><path d="M32 40V27c0-10 7-17 16-17s16 7 16 17v13" fill="none" stroke="#0a57a3" stroke-width="7" stroke-linecap="round"/><path d="M15 38c0-5 4-8 9-8h48c5 0 9 3 9 8l4 40c1 7-4 11-10 11H21c-6 0-11-4-10-11z" fill="url(#gb)"/><ellipse cx="30" cy="38" rx="11" ry="4.500" fill="url(#gs)" transform="rotate(-10 30 38)"/><path d="M35 53c2 14 24 14 26 0" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/></symbol>
+  <symbol id="pen" viewBox="0 0 96 96"><rect x="10" y="9" width="62" height="79" rx="14" fill="url(#gw)"/><path d="M24 30h32M24 45h32M24 60h16" stroke="#6fb4e6" stroke-width="6.500" stroke-linecap="round"/><g transform="rotate(42 66 58)"><path d="M57 25c0-5 4-8 9-8s9 3 9 8v50l-9 15-9-15z" fill="url(#gr)"/><path d="M57 75h18l-9 15z" fill="#fde1c8"/><rect x="60" y="25" width="4.500" height="42" rx="2.200" fill="#fff" fill-opacity=".55"/></g></symbol>
+  <symbol id="book" viewBox="0 0 96 96"><path d="M14 22c0-8 5-13 13-13h55v66H27c-8 0-13 4-13 8z" fill="url(#gg)"/><path d="M27 75h55v13H27c-17 0-17-13 0-13z" fill="#fff"/><path d="M27 82h55" stroke="#a9cfe9" stroke-width="3"/><rect x="35" y="25" width="34" height="19" rx="6" fill="#fff" fill-opacity=".9"/><rect x="21" y="17" width="5" height="46" rx="2.500" fill="#fff" fill-opacity=".5"/></symbol>
+  <symbol id="server" viewBox="0 0 96 96"><rect x="8" y="9" width="80" height="24" rx="10" fill="url(#gb)"/><rect x="8" y="37" width="80" height="24" rx="10" fill="url(#gb)"/><rect x="8" y="65" width="80" height="24" rx="10" fill="url(#gb)"/><g fill="#fff" fill-opacity=".7"><rect x="15" y="12.500" width="26" height="4" rx="2"/><rect x="15" y="40.500" width="26" height="4" rx="2"/><rect x="15" y="68.500" width="26" height="4" rx="2"/></g><g fill="#7df0ae"><circle cx="75" cy="21" r="5"/><circle cx="75" cy="49" r="5"/><circle cx="75" cy="77" r="5"/></g><path d="M20 24h28M20 52h28M20 80h28" stroke="#053a72" stroke-width="4.500" stroke-linecap="round"/></symbol>
+  <symbol id="box" viewBox="0 0 96 96"><path d="M8 30l40-19 40 19v38L48 88 8 68z" fill="url(#gb)"/><path d="M8 30l40 19v39L8 68z" fill="#4db4ff"/><path d="M8 30l40-19 40 19-40 19z" fill="#bfe7ff"/><path d="M17 43v23M27 48v23M37 53v23" stroke="#fff" stroke-opacity=".75" stroke-width="4.500" stroke-linecap="round"/><path d="M58 53v23M68 48v23M78 43v23" stroke="#053a72" stroke-opacity=".5" stroke-width="4.500" stroke-linecap="round"/></symbol>
+  <symbol id="bucket" viewBox="0 0 96 96"><path d="M17 31C17 5 79 5 79 31" fill="none" stroke="#7d9cb8" stroke-width="5.500"/><path d="M10 32h76l-9 48c-1 6-13 10-29 10s-28-4-29-10z" fill="url(#gr)"/><ellipse cx="48" cy="32" rx="38" ry="12" fill="#ff8c9a"/><ellipse cx="48" cy="33" rx="30" ry="8" fill="#850010"/><path d="M22 50l5 27" stroke="#fff" stroke-opacity=".6" stroke-width="6" stroke-linecap="round"/></symbol>
+  <symbol id="lock" viewBox="0 0 96 96"><path d="M29 46V31c0-12 8-20 19-20 9 0 16 5 18 13" fill="none" stroke="#c4d9ea" stroke-width="10" stroke-linecap="round"/><rect x="13" y="41" width="70" height="48" rx="16" fill="url(#gb)"/><ellipse cx="29" cy="50" rx="10" ry="4" fill="url(#gs)" transform="rotate(-14 29 50)"/><circle cx="48" cy="61" r="7" fill="#fff"/><path d="M48 63v12" stroke="#fff" stroke-width="7" stroke-linecap="round"/></symbol>
+  <symbol id="clock" viewBox="0 0 96 96"><circle cx="48" cy="48" r="41" fill="url(#gr)"/><circle cx="48" cy="48" r="30" fill="url(#gw)"/><path d="M48 30v19l13 8" fill="none" stroke="#0a1b2e" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><ellipse cx="29" cy="19" rx="10" ry="4" fill="url(#gs)" transform="rotate(-38 29 19)"/></symbol>
+  <symbol id="mail" viewBox="0 0 96 96"><rect x="5" y="17" width="86" height="64" rx="16" fill="url(#gw)"/><path d="M10 73l28-26M86 73L58 47" stroke="#a3c9e6" stroke-width="4.500" stroke-linecap="round"/><path d="M9 25c5-6 9-8 16-8h46c7 0 11 2 16 8L56 53c-5 4-11 4-16 0z" fill="url(#gb)"/><path d="M22 23h34" stroke="#fff" stroke-opacity=".6" stroke-width="4.500" stroke-linecap="round"/></symbol>
+</defs></svg>
+
+<div class="w" id="top">
+<header><a href="#top" class="name">revive.</a><a class="opt" href="#how">How it works</a><a class="opt" href="#fit">Is it for me?</a><a href="https://github.com/husseymarcos/revive">GitHub</a></header>
+
+<main class="bento">
+  <section class="puff c7 hi">
+    <h1><span>Backups</span> <span>that</span> <span>come</span> <span>back</span></h1>
+    <p>Revive backs up every app on your server, then restores each backup to prove it works.</p>
+    <div class="cmd"><pre tabindex="0" aria-label="Install commands"><code id="install">curl -fsSL https://revivebackups.site/install.sh | sh
+sudo revive setup</code></pre><button type="button" id="copy">Copy</button></div>
+    <small>Free and open source, for Linux servers.</small>
+  </section>
+  <section class="puff blue c5 pal"><span class="wait" aria-hidden="true">Restoring</span><button type="button" class="ghost" aria-label="A winking white ghost in a red rescue helmet. Press it: it comes back"><img src="ghost.webp" width="770" height="891" alt=""></button></section>
+
+  <section class="puff c5 apps">
+    <h2>One server, all of its apps</h2>
+    <p>Install Revive once. Each app gets its own backups, on its own schedule.</p>
+    <ul class="rack">
+      <li><svg class="o"><use href="#bag"/></svg><div><b>shop</b><span>42 files, every day</span></div><em><svg><use href="#tick"/></svg>Tested</em></li>
+      <li><svg class="o"><use href="#pen"/></svg><div><b>blog</b><span>318 files, every day</span></div><em><svg><use href="#tick"/></svg>Tested</em></li>
+      <li><svg class="o"><use href="#book"/></svg><div><b>wiki</b><span>9 files, every 2 weeks</span></div><em><svg><use href="#tick"/></svg>Tested</em></li>
+    </ul>
+  </section>
+
+  <section class="puff c7 how" id="how">
+    <h2>What happens at every backup</h2>
+    <ol>
+      <li><div class="art two"><svg><use href="#photo"/></svg><svg><use href="#db"/></svg></div><h3>1. Copy</h3><p>It copies the app’s database and uploads. The app keeps running.</p></li>
+      <li><div class="art"><svg><use href="#cloud"/></svg></div><h3>2. Upload</h3><p>The copy goes to your own cloud storage, or to another disk.</p></li>
+      <li><div class="art"><svg><use href="#helmet"/></svg></div><h3>3. Restore</h3><p>It downloads the copy, unpacks it and checks every file.</p></li>
+      <li><div class="art lidded"><svg><use href="#bin-body"/></svg><svg class="lid"><use href="#bin-lid"/></svg></div><h3>4. Tidy up</h3><p>Only after that check does the oldest backup go.</p></li>
+    </ol>
+  </section>
+
+  <section class="puff red c5 keep">
+    <h2>A broken backup never replaces a good one</h2>
+    <p>If the new backup fails its restore test, your older ones all stay.</p>
+    <ol class="stack">
+      <li><svg><use href="#tick"/></svg><b>Today</b><span>Restore tested</span></li>
+      <li><svg><use href="#tick"/></svg><b>Yesterday</b><span>Restore tested</span></li>
+      <li class="gone"><svg><use href="#bin"/></svg><b>2 weeks ago</b><span>Now deleted</span></li>
+    </ol>
+  </section>
+
+  <section class="puff c7 back">
+    <div><h2>Bring an app back with one line</h2>
+    <p>Your files land in a new folder, already checked. Revive never writes over a running app.</p></div>
+    <ol class="trip"><li><svg><use href="#cloud-down"/></svg>Your backup</li><li><svg><use href="#helmet"/></svg>Every file checked</li><li><svg><use href="#bag"/></svg>Your app’s files</li><li class="parcel" aria-hidden="true"><svg><use href="#box"/></svg></li></ol>
+    <pre class="screen" tabindex="0" aria-label="Example of a restore"><code><span class="ln"><i>$</i> <b>sudo revive restore shop /root/shop</b></span>
+<span class="ln">restored myserver/shop/20261221T060000Z.tar.gz</span>
+<span class="ln">into /root/shop: 42 files, <em>all verified</em></span></code></pre>
+  </section>
+
+  <section class="puff ink c7 term">
+    <h2>Setup asks, you answer</h2>
+    <p>It finds your apps, tries your storage with a real file and takes the first backup.</p>
+    <pre tabindex="0" aria-label="Part of the setup"><code><span class="ln"><b>Where should the backups go?</b></span>
+<span class="ln">  1. Cloudflare R2 (10 GB free)</span>
+<span class="ln">  2. A folder, such as a mounted disk</span>
+<span class="ln">1 or 2 [1]: <em>1</em></span>
+<span class="ln">  Works: wrote, read and deleted a test file.</span>
+
+<span class="ln"><b>Docker volumes on this machine:</b></span>
+<span class="ln">  1. shop (8.1 MB, 1 SQLite, 41 other files)</span>
+<span class="ln">  2. blog (61.0 MB, 1 SQLite, 317 other files)</span>
+<span class="ln">Which ones? [all]: <em>all</em></span></code></pre>
+  </section>
+  <section class="puff c5 need">
+    <h2>What you need</h2>
+    <ul class="rows">
+      <li><svg><use href="#server"/></svg><div><h3>A Linux server</h3><p>Any small VPS or home server, Intel, AMD or ARM.</p></div></li>
+      <li><svg><use href="#bucket"/></svg><div><h3>Somewhere to keep backups</h3><p>Cloudflare R2 has 10 GB free. A mounted disk works too.</p></div></li>
+      <li><svg><use href="#mail"/></svg><div><h3>An email, if you like</h3><p>With a free Resend account, Revive writes to you when a backup fails.</p></div></li>
+    </ul>
+  </section>
+
+  <section class="puff c6 fit" id="fit">
+    <h2>Revive fits if you have</h2>
+    <ul>
+      <li><svg><use href="#server"/></svg><h3>Your own server</h3><p>One, or several that share the same storage.</p></li>
+      <li><svg><use href="#db"/></svg><h3>SQLite apps</h3><p>Databases are copied safely while in use.</p></li>
+      <li><svg><use href="#photo"/></svg><h3>Uploaded files</h3><p>Photos and documents travel with the database.</p></li>
+      <li><svg><use href="#box"/></svg><h3>Docker, or not</h3><p>It finds Docker volumes. Any other folder works too.</p></li>
+    </ul>
+  </section>
+  <section class="puff ink c6 limits">
+    <h2>Know this before you start</h2>
+    <ul class="rows">
+      <li><svg><use href="#db"/></svg><div><h3>Postgres, MySQL or MongoDB?</h3><p>Revive won’t copy one while it runs. Export it to a file, and Revive backs up that file.</p></div></li>
+      <li><svg><use href="#lock"/></svg><div><h3>Backups are not encrypted</h3><p>Anyone who can open your storage can read them, so keep it private.</p></div></li>
+      <li><svg><use href="#clock"/></svg><div><h3>You can lose up to a day</h3><p>The schedule runs daily at most. Anything newer than the last backup is gone.</p></div></li>
+    </ul>
+  </section>
+
+  <section class="puff blue c12 end">
+    <div class="copy"><h2>Lost the whole server? Start on a new one</h2>
+    <ol><li><b>1</b>Install Revive on the new server</li><li><b>2</b>Type the old server’s name in setup</li><li><b>3</b>Restore your apps, one by one</li></ol>
+    <a class="jelly" href="#top">Install Revive</a></div>
+    <button type="button" class="ghost" aria-label="Make the ghost leave and come back"><img src="ghost.webp" width="770" height="891" alt="" loading="lazy"></button>
+  </section>
+</main>
+<footer><span class="name">revive.</span><a href="https://github.com/husseymarcos/revive#readme">Documentation</a><span>MIT license. Apps shown are examples.</span></footer>
+</div>
+<script src="site.js"></script>
+</body>
+</html>
