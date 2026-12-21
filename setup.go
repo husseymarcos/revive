@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/minio/minio-go/v7"
 	"golang.org/x/term"
 )
 
@@ -156,7 +157,47 @@ func (s *Setup) Do(ctx context.Context) error {
 
 func yes(v string) bool { return strings.HasPrefix(strings.ToLower(v), "y") }
 
-var accountID = regexp.MustCompile(`[0-9a-f]{32}`)
+var (
+	accessKeyID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	secretKey   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// Buckets tied to a region have it in their address: <account>.eu.r2...
+	accountID = regexp.MustCompile(`\b[0-9a-f]{32}\b(\.(eu|us|fedramp)\b)?`)
+)
+
+func (s *Setup) askPlain(question string) (string, error) { return s.ask(question, "") }
+
+// askKey asks again until the answer has the shape Cloudflare gives it.
+func (s *Setup) askKey(ask func(string) (string, error), question string, shape *regexp.Regexp, looks string) (string, error) {
+	for {
+		v, err := ask(question)
+		if err != nil {
+			return "", err
+		}
+		if found := shape.FindString(v); found != "" {
+			return found, nil
+		}
+		if strings.HasPrefix(v, "cf") {
+			s.say("  That is the \"Token value\". Copy the one labelled for S3 clients, further down.")
+		} else {
+			s.say("  That is not it: it should be %s.", looks)
+		}
+	}
+}
+
+// explain turns R2's answers into what to do about them.
+func explain(err error, canRead bool) error {
+	switch code := minio.ToErrorResponse(err).Code; {
+	case code == "NoSuchBucket":
+		return errors.New("there is no bucket with that name in this account")
+	case code == "AccessDenied" && canRead:
+		return errors.New(`this token can only read. Create another with "Object Read & Write"`)
+	case code == "AccessDenied":
+		return errors.New("this token has no access to that bucket. Check the bucket name, and which buckets the token is for")
+	case code == "InvalidAccessKeyId", code == "SignatureDoesNotMatch", code == "Unauthorized":
+		return errors.New("Cloudflare does not accept these keys. Copy both again from the same page")
+	}
+	return err
+}
 
 func (s *Setup) askStore(ctx context.Context, machine string) (string, []string, Store, error) {
 	s.say(`
@@ -173,28 +214,26 @@ Where should the backups go?
 		switch choice {
 		case "1":
 			s.say(`
-In dash.cloudflare.com, open R2 and:
-  1. create a bucket
-  2. under API tokens, create one with "Object Read & Write" for that bucket only`)
+1. Create a bucket: https://dash.cloudflare.com/?to=/:account/r2/overview
+2. Create a token: https://dash.cloudflare.com/?to=/:account/r2/api-tokens
+   Permission "Object Read & Write" (not "Read only"), for that bucket only.
+3. Cloudflare then shows a page with everything asked here, once. Keep it open.
+`)
 			bucket, err := s.ask("Bucket name", "revive")
 			if err != nil {
 				return "", nil, nil, err
 			}
-			account, err := s.ask("Account ID, or the S3 endpoint", "")
+			id, err := s.askKey(s.askPlain, "Access Key ID", accessKeyID, "32 letters and digits")
 			if err != nil {
 				return "", nil, nil, err
 			}
-			id, err := s.ask("Access Key ID", "")
+			secret, err := s.askKey(s.askSecret, "Secret Access Key", secretKey, "64 letters and digits")
 			if err != nil {
 				return "", nil, nil, err
 			}
-			secret, err := s.askSecret("Secret Access Key")
+			account, err := s.askKey(s.askPlain, "The https://... address under them", accountID, "like https://<32 letters and digits>.r2.cloudflarestorage.com")
 			if err != nil {
 				return "", nil, nil, err
-			}
-			if account = accountID.FindString(account); account == "" {
-				s.say("  That account ID is not right: it is 32 letters and digits. Try again.")
-				continue
 			}
 			to = "r2://" + bucket
 			env = []string{"R2_ACCOUNT_ID=" + account, "R2_ACCESS_KEY_ID=" + id, "R2_SECRET_ACCESS_KEY=" + secret}
@@ -235,7 +274,8 @@ func tryStore(ctx context.Context, store Store, machine string) error {
 	}
 	key := machine + "/setup-test/test.txt"
 	if err := store.Put(ctx, key, f.Name()); err != nil {
-		return fmt.Errorf("writing: %w", err)
+		_, readErr := store.List(ctx, machine)
+		return fmt.Errorf("writing: %w", explain(err, readErr == nil))
 	}
 	in, err := store.Get(ctx, key)
 	if err != nil {

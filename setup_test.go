@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/minio/minio-go/v7"
 )
 
 func answer(t *testing.T, lines ...string) (*Setup, *strings.Builder, *[]string) {
@@ -96,5 +98,39 @@ func TestSetupKeepsAnExistingConfig(t *testing.T) {
 	must(t, s.Do(ctx))
 	if b, _ := os.ReadFile(s.Config); string(b) != "mine" {
 		t.Error("replaced without asking")
+	}
+}
+
+func TestKeysAreCheckedAsTheyAreTyped(t *testing.T) {
+	id, secret := strings.Repeat("a1", 16), strings.Repeat("b2", 32)
+	var out strings.Builder
+	s := &Setup{In: bufio.NewReader(strings.NewReader("cfat_x\n" + secret + "\n" + id + "\n")), Out: &out}
+	got, err := s.askKey(s.askPlain, "Access Key ID", accessKeyID, "32 letters and digits")
+	if err != nil || got != id {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if !strings.Contains(out.String(), "Token value") || !strings.Contains(out.String(), "should be 32") {
+		t.Errorf("mistakes were not explained:\n%s", out.String())
+	}
+	for typed, want := range map[string]string{
+		id: id,
+		"https://" + id + ".r2.cloudflarestorage.com":          id,
+		"https://" + id + ".eu.r2.cloudflarestorage.com/revive": id + ".eu",
+		"https://example.com": "",
+		secret:                "",
+	} {
+		if got := accountID.FindString(typed); got != want {
+			t.Errorf("%s: got %q, want %q", typed, got, want)
+		}
+	}
+}
+
+func TestReadOnlyTokenIsExplained(t *testing.T) {
+	denied := minio.ErrorResponse{Code: "AccessDenied"}
+	if err := explain(denied, true); !strings.Contains(err.Error(), "only read") {
+		t.Error(err)
+	}
+	if err := explain(denied, false); !strings.Contains(err.Error(), "no access") {
+		t.Error(err)
 	}
 }

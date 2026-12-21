@@ -26,10 +26,11 @@ sudo revive setup
 
 Setup asks where the backups go, finds your Docker volumes, tests your answers and takes the first backup. After that, Revive runs by itself.
 
-**Have this ready:** a Cloudflare account with [R2](https://developers.cloudflare.com/r2/) turned on. R2 has a free tier of 10 GB. In the dashboard, under R2:
+**You need** a Cloudflare account with [R2](https://developers.cloudflare.com/r2/) turned on. It has a free tier of 10 GB. Setup links to each page:
 
-1. Create a bucket, such as `revive`.
-2. Under API tokens, create one with **Object Read & Write** for that bucket only. Keep the page open: the secret is shown once.
+1. [Create a bucket](https://dash.cloudflare.com/?to=/:account/r2/overview), such as `revive`.
+2. [Create an API token](https://dash.cloudflare.com/?to=/:account/r2/api-tokens) with **Object Read & Write** for that bucket only.
+3. Cloudflare then shows a page with the three values setup asks for: Access Key ID, Secret Access Key and an `https://` address. It shows them once, so keep it open until setup says it works.
 
 No R2? Setup can also use a folder, such as a mounted disk or network share.
 
