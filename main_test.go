@@ -1,0 +1,256 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/johannesboyne/gofakes3"
+	"github.com/johannesboyne/gofakes3/backend/s3mem"
+	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
+)
+
+var ctx = context.Background()
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func put(t *testing.T, file, body string) {
+	t.Helper()
+	must(t, os.MkdirAll(filepath.Dir(file), 0o755))
+	must(t, os.WriteFile(file, []byte(body), 0o640))
+}
+
+// liveApp is a volume whose database is open, in WAL mode, with rows that have
+// not reached the main file: the state of an app in production.
+func liveApp(t *testing.T) (string, *sql.DB) {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := open(filepath.Join(dir, "database.sqlite"), false)
+	must(t, err)
+	t.Cleanup(func() { db.Close() })
+	for _, q := range []string{
+		"PRAGMA journal_mode=WAL", "PRAGMA wal_autocheckpoint=0",
+		"CREATE TABLE orders(name TEXT)", "INSERT INTO orders VALUES('one'),('two')",
+	} {
+		_, err := db.Exec(q)
+		must(t, err)
+	}
+	put(t, filepath.Join(dir, "uploads/photo.webp"), "photo")
+	put(t, filepath.Join(dir, "cache/junk"), "junk")
+	return dir, db
+}
+
+func seed(t *testing.T, dir string, store Store) (*Seed, *time.Time) {
+	now := time.Date(2026, 12, 21, 0, 0, 5, 0, time.UTC)
+	c := &Config{Apps: map[string]*App{"bulto": {Path: dir, Every: 14, Keep: 2, Skip: []string{"cache"}}}}
+	return &Seed{c, store, func() time.Time { return now }, io.Discard}, &now
+}
+
+func count(t *testing.T, s *Seed) int {
+	t.Helper()
+	all, err := s.Backups(ctx, "bulto")
+	must(t, err)
+	return len(all)
+}
+
+func TestBackUpAndRestoreALiveApp(t *testing.T) {
+	fake := httptest.NewServer(gofakes3.New(s3mem.New()).Server())
+	defer fake.Close()
+	client, err := minio.New(strings.TrimPrefix(fake.URL, "http://"), &minio.Options{Creds: credentials.NewStaticV4("id", "secret", ""), Region: "auto"})
+	must(t, err)
+	must(t, client.MakeBucket(ctx, "backups", minio.MakeBucketOptions{}))
+
+	for name, store := range map[string]Store{"folder": folderStore(t.TempDir()), "s3": &bucketStore{client, "backups"}} {
+		t.Run(name, func(t *testing.T) {
+			dir, _ := liveApp(t)
+			s, _ := seed(t, dir, store)
+			must(t, s.Run(ctx, []string{"bulto"}, false))
+			must(t, s.Check(ctx, []string{"bulto"}))
+
+			to := filepath.Join(t.TempDir(), "restored")
+			must(t, s.Restore(ctx, "bulto", to, ""))
+			db, err := open(filepath.Join(to, "database.sqlite"), false)
+			must(t, err)
+			defer db.Close()
+			var n int
+			must(t, db.QueryRow("SELECT count(*) FROM orders").Scan(&n))
+			if n != 2 {
+				t.Errorf("restored %d orders, want the 2 that were only in the WAL", n)
+			}
+			body, err := os.ReadFile(filepath.Join(to, "uploads/photo.webp"))
+			if err != nil || string(body) != "photo" {
+				t.Errorf("upload: %q %v", body, err)
+			}
+			st, err := os.Stat(filepath.Join(to, "uploads/photo.webp"))
+			must(t, err)
+			if st.Mode().Perm() != 0o640 {
+				t.Errorf("mode %v", st.Mode())
+			}
+			for _, gone := range []string{"cache", "database.sqlite-wal", manifestName} {
+				if _, err := os.Stat(filepath.Join(to, gone)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s should not be restored", gone)
+				}
+			}
+			if s.Restore(ctx, "bulto", to, "") == nil {
+				t.Error("restored over a folder in use")
+			}
+		})
+	}
+}
+
+func TestInterval(t *testing.T) {
+	dir, _ := liveApp(t)
+	s, now := seed(t, dir, folderStore(t.TempDir()))
+	start := *now
+	for day := 0; day <= 28; day++ {
+		*now = start.AddDate(0, 0, day).Add(-time.Duration(day%5) * time.Second) // the timer is never exact
+		must(t, s.Run(ctx, []string{"bulto"}, false))
+		if want := min(day/14+1, 2); count(t, s) != want {
+			t.Fatalf("day %d: %d backups, want %d", day, count(t, s), want)
+		}
+	}
+	all, _ := s.Backups(ctx, "bulto")
+	if got := all[0].At.Sub(all[1].At).Round(24 * time.Hour); got != 14*24*time.Hour {
+		t.Errorf("backups are %v apart", got)
+	}
+}
+
+// broken stores an archive cut in half, as an interrupted upload would.
+type broken struct{ folderStore }
+
+func (b broken) Put(ctx context.Context, key, file string) error {
+	body, _ := os.ReadFile(file)
+	os.WriteFile(file, body[:len(body)/2], 0o600)
+	return b.folderStore.Put(ctx, key, file)
+}
+
+func TestABadUploadNeverReplacesAGoodBackup(t *testing.T) {
+	dir, _ := liveApp(t)
+	good := folderStore(t.TempDir())
+	s, now := seed(t, dir, good)
+	s.Apps["bulto"].Keep = 1
+	must(t, s.Run(ctx, []string{"bulto"}, false))
+	*now = now.AddDate(0, 0, 14)
+	s.Store = broken{good}
+	if s.Run(ctx, []string{"bulto"}, false) == nil {
+		t.Fatal("a cut upload passed")
+	}
+	if count(t, s) != 1 {
+		t.Fatal("the good backup must stay, and the bad one must go")
+	}
+	must(t, s.Check(ctx, []string{"bulto"}))
+}
+
+func TestOneBrokenAppDoesNotStopTheOthers(t *testing.T) {
+	dir, _ := liveApp(t)
+	s, _ := seed(t, dir, folderStore(t.TempDir()))
+	s.Apps["aaa"] = &App{Path: filepath.Join(dir, "missing"), Every: 14, Keep: 2}
+	if s.Run(ctx, []string{"aaa", "bulto"}, false) == nil {
+		t.Error("the missing volume went unnoticed")
+	}
+	if count(t, s) != 1 {
+		t.Error("bulto was not backed up")
+	}
+}
+
+func TestPruneLeavesOtherFilesAlone(t *testing.T) {
+	dir, _ := liveApp(t)
+	to := t.TempDir()
+	put(t, filepath.Join(to, "bulto/notes.txt"), "mine")
+	s, now := seed(t, dir, folderStore(to))
+	for range 4 {
+		must(t, s.Run(ctx, []string{"bulto"}, true))
+		*now = now.Add(time.Minute)
+	}
+	if count(t, s) != 2 {
+		t.Errorf("%d backups, want 2", count(t, s))
+	}
+	if _, err := os.Stat(filepath.Join(to, "bulto/notes.txt")); err != nil {
+		t.Error(err)
+	}
+}
+
+// Knowable's vector index needs an extension that Leech Seed doesn't have.
+func TestDatabaseWithAnUnknownExtension(t *testing.T) {
+	dir, db := liveApp(t)
+	for _, q := range []string{
+		"PRAGMA writable_schema=ON",
+		"INSERT INTO sqlite_schema VALUES('table','vectors','vectors',0,'CREATE VIRTUAL TABLE vectors USING vec0(embedding float[4])')",
+		"PRAGMA writable_schema=OFF",
+	} {
+		_, err := db.Exec(q)
+		must(t, err)
+	}
+	s, _ := seed(t, dir, folderStore(t.TempDir()))
+	must(t, s.Run(ctx, []string{"bulto"}, false))
+}
+
+func TestCorruptDatabaseIsReported(t *testing.T) {
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "database.sqlite"), "SQLite format 3\x00"+strings.Repeat("x", 5000))
+	s, _ := seed(t, dir, folderStore(t.TempDir()))
+	if s.Run(ctx, []string{"bulto"}, false) == nil || count(t, s) != 0 {
+		t.Error("a corrupt database was backed up as good")
+	}
+}
+
+func TestConfig(t *testing.T) {
+	load := func(body string) (*Config, error) {
+		file := filepath.Join(t.TempDir(), "c.yml")
+		put(t, file, body)
+		return LoadConfig(file)
+	}
+	c, err := load("to: /b\nevery: 14d\napps:\n  a: {path: /a}\n  b: {path: /b, every: 10d, keep: 3}\n")
+	must(t, err)
+	if c.Apps["a"].Every != 14 || c.Apps["a"].Keep != 6 || c.Apps["b"].Every != 10 || c.Apps["b"].Keep != 3 {
+		t.Errorf("%+v %+v", c.Apps["a"], c.Apps["b"])
+	}
+	for _, bad := range []string{
+		"to: /b\nevery: 14\napps: {a: {path: /a}}", "to: /b\nevery: 0d\napps: {a: {path: /a}}",
+		"to: /b\nevry: 14d\napps: {a: {path: /a}}", "to: /b\napps: {a: {path: a}}",
+		"to: /b\napps: {a: {path: /a, keep: -1}}", "to: /b\napps: {../a: {path: /a}}", "to: /b\napps: {a: }",
+	} {
+		if _, err := load(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if _, err := LoadConfig("deploy/leechseed.yml"); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAlert(t *testing.T) {
+	var got string
+	resend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b bytes.Buffer
+		b.ReadFrom(r.Body)
+		got = r.Header.Get("Authorization") + b.String()
+	}))
+	defer resend.Close()
+	t.Setenv("RESEND_API_KEY", "")
+	if alert(ctx, resend.URL, errors.New("x")) == nil {
+		t.Error("a missing key must be reported")
+	}
+	t.Setenv("RESEND_API_KEY", "key")
+	t.Setenv("ALERT_FROM", "a@example.com")
+	t.Setenv("ALERT_TO", "b@example.com")
+	must(t, alert(ctx, resend.URL, errors.New("bulto: disk full")))
+	if !strings.Contains(got, "Bearer key") || !strings.Contains(got, "bulto: disk full") {
+		t.Error(got)
+	}
+}
