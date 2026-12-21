@@ -11,106 +11,89 @@
 
 ---
 
-One Go binary and a systemd timer. For each app it copies a whole folder, usually a Docker volume, with its databases and uploads, to Cloudflare R2. It then downloads the copy, restores it in a temporary folder and checks every file. Only after that does it delete old backups.
+Backups are easy to set up and easy to get wrong: you find out on the day you need one. Revive downloads every backup it makes, restores it in a temporary folder and checks each file. Only after that does it delete an old one.
 
-## Add a machine
+It is for small servers that run apps with **SQLite and uploaded files**, in Docker or not. The apps keep running while it works.
 
-Any Linux server (x86-64 or ARM) with systemd that you reach over SSH, as root or as a user with passwordless sudo.
+## Start
 
-1. **Describe it.** Copy [`deploy/revive.example.yml`](deploy/revive.example.yml) to `machines/<ssh host>.yml`, then name the machine and list its apps:
+On a Linux server with systemd (x86-64 or ARM64):
 
-    ```yaml
-    machine: myserver
-    to: r2://revive
-    every: 14d
-    apps:
-      myapp:
-        path: /var/lib/docker/volumes/myapp_storage/_data
-    ```
-
-2. **Install.** Run `deploy/install.sh <ssh host>`. The first run creates `/etc/revive/env` on the server and stops.
-3. **Fill in the keys** in that file (see [R2](#r2)). `ALERT_FROM` must be an address on a domain verified in Resend.
-4. **Install again.** It checks that the keys can list the bucket, then turns the timer on.
-5. **Take the first backup:** `systemctl start revive`, then `journalctl -u revive`.
-
-To add an app or change a setting, edit the machine's file and run `deploy/install.sh` again. SQLite databases are found by their content, so there is no need to list them.
-
-**Without systemd** (macOS, Alpine): build with `go build`, and have cron or launchd run `revive -config <file> run` once a day with the keys in its environment.
-
-## R2
-
-The config says which bucket, and the keys stay on the server, never in Git.
-
-1. In the Cloudflare dashboard, open R2 and create a bucket called `revive`.
-2. In R2's API tokens, create one with **Object Read & Write**, limited to that bucket.
-3. Copy three values into `/etc/revive/env`:
-
-| Variable | Where it is |
-| --- | --- |
-| `R2_ACCOUNT_ID` | the account ID on the R2 overview page |
-| `R2_ACCESS_KEY_ID` | shown when the token is created |
-| `R2_SECRET_ACCESS_KEY` | shown once, when the token is created |
-
-Backups are stored as `<machine>/<app>/<date>.tar.gz`, so machines can share a bucket:
-
-```
-revive/
-  bulbasaur/bulto/20261221T060000Z.tar.gz
-  myserver/myapp/20261222T060000Z.tar.gz
+```sh
+curl -fsSL https://raw.githubusercontent.com/husseymarcos/revive/main/install.sh | sh
+sudo revive setup
 ```
 
-**A key opens its whole bucket.** Machines that share one can read and delete each other's backups. Give a machine its own bucket and key if you trust it less, or if it belongs to a client.
+Setup asks where the backups go, finds your Docker volumes, tests your answers and takes the first backup. After that, Revive runs by itself.
+
+**Have this ready:** a Cloudflare account with [R2](https://developers.cloudflare.com/r2/) turned on. R2 has a free tier of 10 GB. In the dashboard, under R2:
+
+1. Create a bucket, such as `revive`.
+2. Under API tokens, create one with **Object Read & Write** for that bucket only. Keep the page open: the secret is shown once.
+
+No R2? Setup can also use a folder, such as a mounted disk or network share.
+
+## Use
+
+```sh
+sudo revive list                    # your backups, and when the next one is due
+sudo revive run -force shop         # back up now, before a risky change
+sudo revive check                   # test the newest backup of every app again
+sudo revive restore shop /root/shop # the newest one, into an empty folder
+```
+
+`restore` never writes over an app. To bring one back: restore into a new folder, stop the app, move its old data aside, copy the restored files in with `cp -a`, and start the app.
+
+**The machine died?** Install Revive on the new one, and give setup the **old machine's name**. It finds the old backups, and `restore` works right away.
 
 ## Settings
 
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `machine` | required | This machine's name, the first part of every backup's name |
-| `to` | required | `r2://bucket`, or an absolute path to a local folder |
-| `every` | `14d` | Days between backups, from `1d` up |
-| `keep` | `6` | How many backups to keep |
-| `skip` | none | Files or folders to leave out, such as caches. Per app only |
-
-`every` and `keep` go at the top for all apps, or inside an app for that one:
+Setup writes `/etc/revive/revive.yml`. Edit it to add an app or change anything; the next run picks it up.
 
 ```yaml
-every: 14d
+machine: myserver
+to: r2://revive
+every: 1d
+keep: 14
+
 apps:
-  myapp:
-    path: /var/lib/docker/volumes/myapp_storage/_data
-    every: 10d
+  shop:
+    path: /var/lib/docker/volumes/shop_storage/_data
+  blog:
+    path: /srv/blog
+    every: 14d
+    skip: [cache, "*.log"]
 ```
 
-The timer asks once a day which apps are due. A failed backup is tried again the next day.
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `machine` | required | This machine's name. Its backups live under it |
+| `to` | required | `r2://bucket`, or the full path of a folder |
+| `every` | `1d` | Days between backups, and so the most data you can lose |
+| `keep` | `14` | How many backups to keep |
+| `skip` | none | Files or folders to leave out. Per app only |
 
-**The interval is how much you can lose.** With `14d`, a dead disk costs up to 14 days of data.
-
-## Commands
-
-On the server, load the keys first with `set -a; . /etc/revive/env; set +a`.
-
-```sh
-revive list                        # backups, and when the next one is due
-revive run -force bulto            # back up now, before a risky change
-revive check                       # test the newest backup of every app
-revive restore bulto /root/bulto   # the newest one, into an empty folder
-```
-
-`restore` never writes over a live volume. To bring an app back: restore into a new folder, stop the app, move the volume's contents aside, copy the restored files in with `cp -a`, and start the app.
-
-## Replace a dead machine
-
-Rename its file in `machines/` to the new SSH host and **keep the `machine:` name inside**, so the new server finds the old backups. Install, but before starting the apps, restore each one and copy it into its volume.
+`every` and `keep` apply to all apps, or go inside one app for that app alone. The keys are in `/etc/revive/env`, which only root can read.
 
 ## Good to know
 
-- **Apps keep running.** SQLite's backup API takes a consistent copy of a database in use. Databases are copied before the other files, so an upload that a row mentions is normally in the same backup.
-- **Failures send an email,** through Resend. If the timer or the whole server stops, nothing is sent: look at `revive list` now and then.
-- **R2 only.** Files that an app already keeps in its own R2 bucket are not copied.
-- **Backups are not encrypted by Revive.** They hold the apps' user data, so keep the bucket private.
+- **Only SQLite is safe to copy in use.** Revive refuses a folder that holds a running Postgres, MySQL or MongoDB. Have a cron job dump the database to a file, and back up that file's folder.
+- **Failures can email you,** through [Resend](https://resend.com). If the whole machine stops, nothing is sent, so look at `sudo revive list` now and then.
+- **Backups are not encrypted by Revive.** Keep the bucket private.
+- **Machines can share a bucket:** backups are stored as `<machine>/<app>/<date>.tar.gz`. But a key opens its whole bucket, so give a machine you trust less its own.
+- **Without systemd,** setup still works, and you run `revive run` once a day with cron.
 
-## Test
+## Update or remove
+
+Run the install line again to update. To remove Revive and leave your backups alone:
 
 ```sh
-go vet ./... && go test ./...
+sudo systemctl disable --now revive.timer
+sudo rm -r /etc/revive /etc/systemd/system/revive.* /usr/local/bin/revive
 ```
+
+## Develop
+
+`go test ./...` runs the tests. Pushing a tag such as `v0.1.0` publishes a release.
+
+[MIT](LICENSE)

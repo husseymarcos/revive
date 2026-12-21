@@ -20,14 +20,20 @@ import (
 	"time"
 )
 
-const usage = `revive [-config file] <command>
+const usage = `Revive backs up your apps, and proves each backup restores.
 
+revive [-config file] <command>
+
+  setup                     answer a few questions and start
   run [-force] [app...]     back up the apps that are due; -force ignores the interval
   list [app...]             show the backups and when the next one is due
   check [app...]            download the newest backup and test that it restores
   restore <app> <dir> [backup]
                             restore the newest backup, or the one named, into an empty dir
+  version
 `
+
+var version = "dev" // set by the release build
 
 const stamp = "20060102T150405Z"
 const suffix = ".tar.gz"
@@ -214,24 +220,23 @@ func (s *Reviver) Restore(ctx context.Context, app, dir, key string) error {
 	return err
 }
 
-// alert mails a failure through Resend. Without its variables, the failure is
-// only in the exit code and the journal.
-func alert(ctx context.Context, endpoint, machine string, failure error) error {
-	key, from, to := os.Getenv("RESEND_API_KEY"), os.Getenv("ALERT_FROM"), os.Getenv("ALERT_TO")
-	if key == "" || from == "" || to == "" {
-		return errors.New("no alert sent: set RESEND_API_KEY, ALERT_FROM and ALERT_TO")
-	}
+var resend = "https://api.resend.com/emails"
+
+func canMail() bool {
+	return os.Getenv("RESEND_API_KEY") != "" && os.Getenv("ALERT_FROM") != "" && os.Getenv("ALERT_TO") != ""
+}
+
+func mail(ctx context.Context, subject, text string) error {
 	body, _ := json.Marshal(map[string]any{
-		"from": from, "to": []string{to}, "subject": "Revive: a backup failed on " + machine,
-		"text": failure.Error() + "\n\nIt will try again tomorrow. Logs: journalctl -u revive",
+		"from": os.Getenv("ALERT_FROM"), "to": []string{os.Getenv("ALERT_TO")}, "subject": subject, "text": text,
 	})
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", resend, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Authorization", "Bearer "+os.Getenv("RESEND_API_KEY"))
 	req.Header.Set("Content-Type", "application/json")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -239,9 +244,35 @@ func alert(ctx context.Context, endpoint, machine string, failure error) error {
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
-		return fmt.Errorf("alert email: Resend answered %s", res.Status)
+		why, _ := io.ReadAll(io.LimitReader(res.Body, 300))
+		return fmt.Errorf("sending email: Resend answered %s: %s", res.Status, why)
 	}
 	return nil
+}
+
+func (s *Reviver) names() []string { return slices.Sorted(maps.Keys(s.Apps)) }
+
+// Saved lists the apps with a folder in the store, in the config or not.
+func (s *Reviver) Saved(ctx context.Context) ([]string, error) {
+	keys, err := s.Store.List(ctx, s.Machine)
+	if err != nil {
+		return nil, err
+	}
+	var apps []string
+	for _, k := range keys {
+		app := strings.Trim(strings.TrimPrefix(k, s.Machine+"/"), "/")
+		if !slug.MatchString(app) {
+			continue
+		}
+		all, err := s.Backups(ctx, app)
+		if err != nil {
+			return nil, err
+		}
+		if len(all) > 0 {
+			apps = append(apps, app)
+		}
+	}
+	return apps, nil
 }
 
 func (s *Reviver) pick(names []string) ([]string, error) {
@@ -251,13 +282,38 @@ func (s *Reviver) pick(names []string) ([]string, error) {
 		}
 	}
 	if len(names) == 0 {
-		names = slices.Sorted(maps.Keys(s.Apps))
+		names = s.names()
 	}
 	return names, nil
 }
 
 func command(ctx context.Context, file, name string, args []string) error {
+	switch name {
+	case "version":
+		fmt.Println("Revive backups", version)
+		return nil
+	case "setup", "run", "list", "check", "restore":
+	default:
+		return fmt.Errorf("unknown command %q\n\n%s", name, usage)
+	}
+	if name == "setup" {
+		if os.Geteuid() != 0 {
+			return errors.New("setup needs root: sudo revive setup")
+		}
+		return NewSetup(file).Do(ctx)
+	}
+	// The keys sit beside the config, so no command needs them loaded first.
+	env, err := os.ReadFile(filepath.Join(filepath.Dir(file), "env"))
+	if errors.Is(err, os.ErrPermission) {
+		return errors.New("only root can read Revive's keys: use sudo")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	setEnv(strings.Split(string(env), "\n"), false)
 	config, err := LoadConfig(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("Revive is not set up yet: sudo revive setup")
+	}
 	if err != nil {
 		return err
 	}
@@ -268,10 +324,7 @@ func command(ctx context.Context, file, name string, args []string) error {
 	s := &Reviver{config, store, time.Now, os.Stdout}
 	if name == "restore" {
 		if len(args) < 2 || len(args) > 3 {
-			return errors.New("usage: revive restore <app> <dir> [backup]")
-		}
-		if _, err := s.pick(args[:1]); err != nil {
-			return err
+			return errors.New("usage: revive restore <app> <empty folder> [backup]\n`revive list` shows the backups")
 		}
 		return s.Restore(ctx, args[0], args[1], strings.Join(args[2:], ""))
 	}
@@ -287,13 +340,25 @@ func command(ctx context.Context, file, name string, args []string) error {
 	}
 	switch name {
 	case "run":
+		if len(apps) == 0 {
+			return fmt.Errorf("no apps to back up yet: add one to %s", file)
+		}
 		return s.Run(ctx, apps, force)
 	case "list":
-		return s.List(ctx, apps)
+		if err := s.List(ctx, apps); err != nil || len(flags.Args()) > 0 {
+			return err
+		}
+		saved, err := s.Saved(ctx)
+		for _, app := range saved {
+			if s.Apps[app] == nil {
+				fmt.Printf("%s: has backups, but is not in the config\n", app)
+			}
+		}
+		return err
 	case "check":
 		return s.Check(ctx, apps)
 	}
-	return fmt.Errorf("unknown command %q\n\n%s", name, usage)
+	return nil
 }
 
 func main() {
@@ -316,7 +381,10 @@ func main() {
 		if c, err := LoadConfig(*file); err == nil {
 			machine = c.Machine
 		}
-		if err := alert(context.WithoutCancel(ctx), "https://api.resend.com/emails", machine, err); err != nil {
+		text := err.Error() + "\n\nIt will try again tomorrow. Logs: journalctl -u revive"
+		if !canMail() {
+			fmt.Fprintln(os.Stderr, "revive: no email sent: alerts are not set up")
+		} else if err := mail(context.WithoutCancel(ctx), "Revive: a backup failed on "+machine, text); err != nil {
 			fmt.Fprintln(os.Stderr, "revive:", err)
 		}
 	}

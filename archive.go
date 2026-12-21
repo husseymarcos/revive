@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -115,6 +116,9 @@ func skipped(rel string, patterns []string) bool {
 	return false
 }
 
+// Files that give away a database server. Only SQLite can be copied in use.
+var servers = map[string]string{"PG_VERSION": "Postgres", "ibdata1": "MySQL", "WiredTiger": "MongoDB"}
+
 type found struct {
 	rel  string
 	info fs.FileInfo
@@ -149,6 +153,9 @@ func scan(root string, skip []string) (dirs, dbs, files []found, err error) {
 		case d.IsDir():
 			dirs = append(dirs, found{rel, info})
 		case info.Mode().IsRegular():
+			if server := servers[d.Name()]; server != "" {
+				return fmt.Errorf("%s holds a %s database, and copying its files while it runs can corrupt the backup: dump it to a file and back that up, or add it to skip", cmp.Or(filepath.Dir(rel), "."), server)
+			}
 			db, err := isDatabase(file)
 			if err != nil {
 				return err

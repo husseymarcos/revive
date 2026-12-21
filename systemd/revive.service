@@ -5,9 +5,8 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-EnvironmentFile=/etc/revive/env
 ExecStart=/usr/local/bin/revive run
 PrivateTmp=yes
 Nice=10
 IOSchedulingClass=idle
-TimeoutStartSec=1h
+TimeoutStartSec=6h

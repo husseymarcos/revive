@@ -1,0 +1,36 @@
+name: CI
+on:
+    push:
+        branches: [main]
+    pull_request:
+    workflow_call:
+
+permissions:
+    contents: read
+
+jobs:
+    test:
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-go@v5
+              with: { go-version-file: go.mod }
+            - run: test -z "$(gofmt -l .)"
+            - run: go vet ./...
+            - run: go test ./...
+            - run: shellcheck install.sh .github/e2e.sh
+
+    machine:
+        strategy:
+            matrix:
+                os: [ubuntu-latest, ubuntu-24.04-arm]
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-go@v5
+              with: { go-version-file: go.mod }
+            - run: CGO_ENABLED=0 go build -o revive .
+            - run: command -v sqlite3 || sudo apt-get install -y sqlite3
+            - run: sudo .github/e2e.sh

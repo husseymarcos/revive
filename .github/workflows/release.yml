@@ -1,0 +1,44 @@
+# Push a tag like v0.1.0 to publish a release.
+name: Release
+on:
+    push:
+        tags: ['v*']
+
+permissions:
+    contents: read
+
+jobs:
+    ci:
+        uses: ./.github/workflows/ci.yml
+
+    release:
+        needs: ci
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-go@v5
+              with: { go-version-file: go.mod }
+            - run: |
+                  for arch in amd64 arm64; do
+                      CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+                          -ldflags="-s -w -X main.version=$GITHUB_REF_NAME" -o "revive_linux_$arch" .
+                  done
+                  sha256sum revive_linux_* > checksums.txt
+                  gh release create "$GITHUB_REF_NAME" --generate-notes revive_linux_* checksums.txt
+              env:
+                  GH_TOKEN: ${{ github.token }}
+
+    install:
+        needs: release
+        strategy:
+            matrix:
+                os: [ubuntu-latest, ubuntu-24.04-arm]
+        runs-on: ${{ matrix.os }}
+        steps:
+            - uses: actions/checkout@v4
+            - run: |
+                  sh install.sh
+                  revive version | grep -F "$GITHUB_REF_NAME"
+                  sh install.sh # again, as an update

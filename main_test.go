@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -234,7 +233,7 @@ func TestConfig(t *testing.T) {
 	}
 	c, err := load("machine: m\nto: /b\nevery: 14d\napps:\n  a: {path: /a}\n  b: {path: /b, every: 10d, keep: 3}\n")
 	must(t, err)
-	if c.Apps["a"].Every != 14 || c.Apps["a"].Keep != 6 || c.Apps["b"].Every != 10 || c.Apps["b"].Keep != 3 {
+	if c.Apps["a"].Every != 14 || c.Apps["a"].Keep != 14 || c.Apps["b"].Every != 10 || c.Apps["b"].Keep != 3 {
 		t.Errorf("%+v %+v", c.Apps["a"], c.Apps["b"])
 	}
 	for _, bad := range []string{
@@ -249,31 +248,45 @@ func TestConfig(t *testing.T) {
 	if _, err := load("to: /b\napps: {a: {path: /a}}"); err == nil {
 		t.Error("accepted a config with no machine name")
 	}
-	files, _ := filepath.Glob("machines/*.yml")
-	for _, f := range append(files, "deploy/revive.example.yml") {
-		if _, err := LoadConfig(f); err != nil {
-			t.Error(err)
-		}
-	}
 }
 
-func TestAlert(t *testing.T) {
-	var got string
-	resend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var b bytes.Buffer
-		b.ReadFrom(r.Body)
-		got = r.Header.Get("Authorization") + b.String()
+func fakeResend(t *testing.T) *string {
+	got := new(string)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		*got = r.Header.Get("Authorization") + string(body)
+		if r.Header.Get("Authorization") != "Bearer key" {
+			w.WriteHeader(401)
+		}
 	}))
-	defer resend.Close()
-	t.Setenv("RESEND_API_KEY", "")
-	if alert(ctx, resend.URL, "ivysaur", errors.New("x")) == nil {
-		t.Error("a missing key must be reported")
-	}
+	real := resend
+	resend = srv.URL
+	t.Cleanup(func() { srv.Close(); resend = real })
+	return got
+}
+
+func TestMail(t *testing.T) {
+	got := fakeResend(t)
 	t.Setenv("RESEND_API_KEY", "key")
 	t.Setenv("ALERT_FROM", "a@example.com")
 	t.Setenv("ALERT_TO", "b@example.com")
-	must(t, alert(ctx, resend.URL, "ivysaur", errors.New("bulto: disk full")))
-	if !strings.Contains(got, "Bearer key") || !strings.Contains(got, "bulto: disk full") || !strings.Contains(got, "failed on ivysaur") {
-		t.Error(got)
+	must(t, mail(ctx, "failed on ivysaur", "bulto: disk full"))
+	if !strings.Contains(*got, "failed on ivysaur") || !strings.Contains(*got, "bulto: disk full") {
+		t.Error(*got)
 	}
+	t.Setenv("RESEND_API_KEY", "wrong")
+	if mail(ctx, "x", "x") == nil {
+		t.Error("a refused email looked sent")
+	}
+}
+
+func TestDatabaseServersAreRefused(t *testing.T) {
+	dir, _ := liveApp(t)
+	put(t, filepath.Join(dir, "pg/PG_VERSION"), "17")
+	s, _ := reviver(t, dir, folderStore(t.TempDir()))
+	if err := s.Run(ctx, []string{"bulto"}, false); err == nil || !strings.Contains(err.Error(), "Postgres") {
+		t.Errorf("a running Postgres was copied: %v", err)
+	}
+	s.Apps["bulto"].Skip = []string{"pg"}
+	must(t, s.Run(ctx, []string{"bulto"}, false))
 }

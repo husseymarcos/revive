@@ -1,0 +1,100 @@
+package main
+
+import (
+	"bufio"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func answer(t *testing.T, lines ...string) (*Setup, *strings.Builder, *[]string) {
+	t.Helper()
+	for _, k := range []string{"RESEND_API_KEY", "ALERT_FROM", "ALERT_TO"} {
+		t.Setenv(k, "")
+	}
+	root, out, ran := t.TempDir(), &strings.Builder{}, &[]string{}
+	must(t, os.MkdirAll(filepath.Join(root, "units"), 0o755))
+	return &Setup{
+		In: bufio.NewReader(strings.NewReader(strings.Join(lines, "\n") + "\n")), Out: out,
+		Config: filepath.Join(root, "etc/revive.yml"), Units: filepath.Join(root, "units"), Volumes: filepath.Join(root, "volumes"),
+		Run: func(name string, args ...string) error {
+			*ran = append(*ran, name+" "+strings.Join(args, " "))
+			return nil
+		},
+	}, out, ran
+}
+
+func TestSetup(t *testing.T) {
+	got := fakeResend(t)
+	store, extra := t.TempDir(), filepath.Join(t.TempDir(), "My Site")
+	put(t, filepath.Join(extra, "index.html"), "hi")
+	s, out, ran := answer(t,
+		"My Server!", // becomes my-server
+		"2", "not/absolute", "2", store,
+		"9", "1", // not on the list, then the first volume
+		"relative", extra, "", "",
+		"zero", "14", "6",
+		"wrong", "a@example.com", "b@example.com", "key", "a@example.com", "b@example.com")
+	put(t, filepath.Join(s.Volumes, "bulto_storage/_data/photo"), "photo")
+	put(t, filepath.Join(s.Volumes, "cache_data/_data/x"), "x")
+	put(t, filepath.Join(s.Volumes, "pg_data/_data/PG_VERSION"), "17")
+	put(t, filepath.Join(s.Volumes, strings.Repeat("a", 64), "_data/x"), "x")
+	if err := s.Do(ctx); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+
+	c, err := LoadConfig(s.Config)
+	must(t, err)
+	if c.Machine != "my-server" || c.Every != 14 || c.Keep != 6 || len(c.Apps) != 2 || c.Apps["bulto"] == nil || c.Apps["my-site"].Path != extra {
+		t.Errorf("%+v", c)
+	}
+	r := &Reviver{c, folderStore(store), nil, out}
+	if saved, err := r.Saved(ctx); err != nil || strings.Join(saved, ",") != "bulto,my-site" {
+		t.Errorf("first backups: %v %v", saved, err)
+	}
+	if st, err := os.Stat(filepath.Join(filepath.Dir(s.Config), "env")); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("the keys must be private: %v %v", st, err)
+	}
+	if strings.Join(*ran, ";") != "systemctl daemon-reload;systemctl enable --now revive.timer" {
+		t.Error(*ran)
+	}
+	if !strings.Contains(*got, "Revive is set up on my-server") {
+		t.Error("no test email")
+	}
+	if !strings.Contains(out.String(), "pg: ") || strings.Contains(out.String(), "aaaa") {
+		t.Errorf("volume list:\n%s", out)
+	}
+}
+
+func TestSetupOnAReplacementMachineFindsTheOldBackups(t *testing.T) {
+	dir, _ := liveApp(t)
+	store := t.TempDir()
+	old, _ := reviver(t, dir, folderStore(store))
+	must(t, old.Run(ctx, []string{"bulto"}, false))
+	s, out, _ := answer(t, "bulbasaur", "2", store, "", "", "", "")
+	must(t, s.Do(ctx))
+	if !strings.Contains(out.String(), "already has backups of: bulto.") {
+		t.Error(out)
+	}
+	must(t, command(ctx, s.Config, "restore", []string{"bulto", filepath.Join(t.TempDir(), "back")}))
+}
+
+func TestSetupStoppedHalfwayChangesNothing(t *testing.T) {
+	s, _, ran := answer(t, "box", "2", t.TempDir())
+	if s.Do(ctx) == nil {
+		t.Error("finished without its answers")
+	}
+	if _, err := os.Stat(s.Config); err == nil || len(*ran) > 0 {
+		t.Error("left something behind")
+	}
+}
+
+func TestSetupKeepsAnExistingConfig(t *testing.T) {
+	s, _, _ := answer(t, "")
+	put(t, s.Config, "mine")
+	must(t, s.Do(ctx))
+	if b, _ := os.ReadFile(s.Config); string(b) != "mine" {
+		t.Error("replaced without asking")
+	}
+}

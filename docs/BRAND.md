@@ -3,8 +3,8 @@
 Status: name, mark, palette and voice are locked. There is no product UI, so the exports wait for a page. Icon artwork is AI-drawn direction; redraw professionally before a public launch.
 
 ## Settled decisions
-- **Market and language:** developers who run their own apps on their own servers, mostly the owner and coding agents. English.
-- **Name:** Revive, after the item that brings a fainted Pokémon back. It names what sets the tool apart: every backup is restored to prove it works. Domain and trademark checks: not done, since it is an internal tool (see open items).
+- **Market and language:** developers who run small apps on their own servers. English.
+- **Name:** Revive, after the item that brings a fainted Pokémon back. It names what sets the tool apart: every backup is restored to prove it works. Domain and trademark checks: not done (see open items).
 - **Emoji:** ⛑️ a rescue helmet, worn by a small ghost. Why it fits: the ghost is the app that went down, and the helmet is why it came back.
 - **Personality:** calm and ready, wrapped in a wink. Serious states (a failed backup, a restore in progress) stay plain; brand moments (the README header, a tested backup) carry the ghost.
 - **Theme base:** light.
@@ -50,6 +50,6 @@ Readers are developers and coding agents, sometimes on a bad day. Short, plain a
 
 ## Open items
 1. Redraw the mark as a vector before any public launch, which also gives a true SVG favicon.
-2. `revive` is also the name of a popular Go linter. Fine for an internal tool; rename or check trademarks before it becomes public.
+2. `revive` is also the name of a popular Go linter. Revive is public since 2026-12-21, so the clash is real: the installer refuses to overwrite the linter. Check trademarks before promoting it widely.
 3. Nothing uses `brand/export/` yet. Wire `web/` in if Revive ever gets a page, and first redraw `icon-maskable-512.png`: a faint square shows where the flat padding meets the icon's gradient.
 4. Upload a 1280 × 640 social preview in the repo settings (GitHub has no API for it).

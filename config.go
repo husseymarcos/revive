@@ -52,14 +52,14 @@ func LoadConfig(file string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Config{Every: 14, Keep: 6}
+	c := &Config{Every: 1, Keep: 14}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true) // a typo must not silently fall back to a default
 	if err := dec.Decode(c); err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
-	if c.To == "" || len(c.Apps) == 0 {
-		return nil, fmt.Errorf("%s: `to` and at least one app are required", file)
+	if c.To == "" {
+		return nil, fmt.Errorf("%s: `to` is required", file)
 	}
 	if !slug.MatchString(c.Machine) {
 		return nil, fmt.Errorf("%s: `machine` is %q: name this machine with lowercase letters, digits and dashes", file, c.Machine)
