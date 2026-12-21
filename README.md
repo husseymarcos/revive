@@ -20,7 +20,7 @@ It is for small servers that run apps with **SQLite and uploaded files**, in Doc
 On a Linux server with systemd (x86-64 or ARM64):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/husseymarcos/revive/main/install.sh | sh
+curl -fsSL https://revivebackups.site/install.sh | sh
 sudo revive setup
 ```
 

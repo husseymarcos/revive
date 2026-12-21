@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs or updates Revive:
-#   curl -fsSL https://raw.githubusercontent.com/husseymarcos/revive/main/install.sh | sh
+#   curl -fsSL https://revivebackups.site/install.sh | sh
 set -eu
 
 main() {
