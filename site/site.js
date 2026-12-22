@@ -25,17 +25,29 @@ const drop = (el, delay = 0) => play(el, [
 
 // The ghost leaves, and comes back.
 function comeBack(ghost) {
-  const tile = ghost.closest('.puff');
-  const a = play(ghost, [
+  play(ghost, [
     { transform: 'none' }, { transform: 'translateY(-4%) scale(.97,1.05)', offset: .1, easing: 'cubic-bezier(.6,0,.9,.4)' },
     { transform: 'translateY(112%)', offset: .27 }, { transform: 'translateY(112%)', offset: .58, easing: OUT },
     { transform: 'translateY(-7%) scale(.95,1.07)', offset: .78 }, { transform: 'scale(1.05,.95)', offset: .9 }, { transform: 'none' }], { duration: 1900 });
-  if (!a) return;
-  setTimeout(() => tile.classList.add('away'), 430);
-  setTimeout(() => tile.classList.remove('away'), 1130);
 }
 const ghosts = $$('.ghost');
-ghosts.forEach(g => g.addEventListener('click', () => comeBack(g)));
+ghosts[1].addEventListener('click', () => comeBack(ghosts[1]));
+
+// The one at the top throws his helmet, flips under it, and catches it.
+const body = $('.body', ghosts[0]), helmet = $('.helmet', ghosts[0]);
+function flip() {
+  if (!play(body, [
+    { transform: 'none' }, { transform: 'translateY(7%) rotate(0deg) scale(1.1,.86)', offset: .13, easing: OUT },
+    { transform: 'translateY(-7%) rotate(0deg) scale(.94,1.06)', offset: .26 }, { transform: 'translateY(-5%) rotate(-360deg) scale(1,1)', offset: .66 },
+    { transform: 'translateY(0%) rotate(-360deg) scale(1,1)', offset: .74 }, { transform: 'translateY(7%) rotate(-360deg) scale(1.1,.87)', offset: .82 },
+    { transform: 'translateY(0%) rotate(-360deg) scale(.97,1.04)', offset: .92 }, { transform: 'translateY(0%) rotate(-360deg) scale(1,1)' }], { duration: 1500 })) return;
+  play(helmet, [
+    { transform: 'none' }, { transform: 'translateY(11%) rotate(0deg)', offset: .13, easing: OUT },
+    { transform: 'translateY(-72%) rotate(14deg)', offset: .46, easing: 'cubic-bezier(.5,0,.9,.6)' }, { transform: 'translateY(0%) rotate(0deg)', offset: .74 },
+    { transform: 'translateY(11%) rotate(0deg)', offset: .82 }, { transform: 'translateY(-4%) rotate(3deg)', offset: .92 }, { transform: 'none' }], { duration: 1500 });
+}
+const tip = () => play(helmet, [{ transform: 'rotate(0deg)' }, { transform: 'rotate(17deg)', offset: .35 }, { transform: 'rotate(17deg)', offset: .6 }, { transform: 'rotate(-2deg)', offset: .85 }, { transform: 'rotate(0deg)' }], { duration: 900 });
+ghosts[0].addEventListener('click', flip);
 
 // It leans towards the pointer, on a loose spring.
 if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
@@ -136,7 +148,7 @@ copy.addEventListener('click', async () => {
     await navigator.clipboard.writeText(install.textContent);
     copy.textContent = 'Copied';
     squash(copy);
-    play(ghosts[0], [{ transform: 'scale(1.06,.92)', offset: .15 }, { transform: 'translateY(-9%) scale(.97,1.04) rotate(4deg)', offset: .42 }, { transform: 'scale(1.05,.94)', offset: .72 }, { transform: 'none' }], { duration: 700 });
+    tip();
   } catch { // no clipboard here: select it, so Ctrl+C works
     getSelection().selectAllChildren(install);
     copy.textContent = 'Selected';
