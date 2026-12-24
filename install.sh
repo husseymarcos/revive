@@ -30,6 +30,14 @@ main() {
     $sudo install -m 755 "revive_linux_$arch" "$bin"
 
     echo "Installed $("$bin" version)."
+
+    # An update replaces the binary only; refresh the installed job's
+    # units too, or a timer fix would never reach this machine. The
+    # binary rewrites them for the very config setup wrote.
+    if [ -f /etc/revive/revive.yml ] && [ -d /etc/systemd/system ]; then
+        $sudo "$bin" -config /etc/revive/revive.yml install-units ||
+            echo "revive: could not refresh the systemd units; run: sudo revive -config /etc/revive/revive.yml install-units" >&2
+    fi
     [ -d /etc/revive ] || echo "Next: sudo revive setup"
 }
 

@@ -86,7 +86,7 @@ apps:
 
 ## Update or remove
 
-Run the install line again to update. To remove Revive and leave your backups alone:
+Run the install line again to update; it also refreshes the systemd units for your config. To remove Revive and leave your backups alone:
 
 ```sh
 sudo systemctl disable --now revive.timer

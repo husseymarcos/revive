@@ -22,11 +22,17 @@ type Store interface {
 }
 
 // OpenStore reads `to`: r2://bucket, or an absolute path to a local folder.
-func OpenStore(to string) (Store, error) {
+// The R2 keys come from secrets (nil reads the process environment, for
+// callers that have not loaded a config yet).
+func OpenStore(to string, secrets ...Secrets) (Store, error) {
+	var keys Secrets
+	if len(secrets) > 0 {
+		keys = secrets[0]
+	}
 	if bucket, ok := strings.CutPrefix(to, "r2://"); ok {
 		var missing []string
 		env := func(name string) string {
-			v := os.Getenv(name)
+			v := keys.Get(name)
 			if v == "" {
 				missing = append(missing, name)
 			}
@@ -52,9 +58,19 @@ type bucketStore struct {
 	bucket string
 }
 
+// folderPrefix normalizes a folder argument so both adapters build the
+// same keys: no leading or trailing slash. An empty folder lists the root.
+func folderPrefix(folder string) string {
+	return strings.Trim(strings.TrimPrefix(folder, "/"), "/")
+}
+
 func (s *bucketStore) List(ctx context.Context, folder string) ([]string, error) {
+	prefix := folderPrefix(folder)
+	if prefix != "" {
+		prefix += "/"
+	}
 	var keys []string
-	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: folder + "/"}) {
+	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: prefix}) {
 		if o.Err != nil {
 			return nil, o.Err
 		}
@@ -78,19 +94,50 @@ func (s *bucketStore) Delete(ctx context.Context, key string) error {
 
 type folderStore string
 
+// destination is the folder-store root, checked on every use: a missing
+// destination (an unmounted backup disk, say) is an error, never an empty
+// destination to be quietly recreated on this machine's own disk, where
+// the backups would be lost with it. A missing machine/app folder under an
+// existing destination is simply an app with no backups yet.
+func (s folderStore) destination() error {
+	root := string(s)
+	st, err := os.Stat(root)
+	if err != nil {
+		return fmt.Errorf("backup folder %s is not there: %w (is the disk mounted?)", root, err)
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("backup folder %s is a file, not a folder", root)
+	}
+	return nil
+}
+
 func (s folderStore) List(_ context.Context, folder string) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(string(s), folder))
+	if err := s.destination(); err != nil {
+		return nil, err
+	}
+	folder = folderPrefix(folder)
+	entries, err := os.ReadDir(filepath.Join(string(s), filepath.FromSlash(folder)))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
 	var keys []string
 	for _, e := range entries {
-		keys = append(keys, folder+"/"+e.Name())
+		if folder == "" {
+			keys = append(keys, e.Name())
+		} else {
+			keys = append(keys, folder+"/"+e.Name())
+		}
 	}
-	return keys, err
+	return keys, nil
 }
 
 func (s folderStore) Put(_ context.Context, key, file string) error {
+	if err := s.destination(); err != nil {
+		return err
+	}
 	target := filepath.Join(string(s), key)
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return err

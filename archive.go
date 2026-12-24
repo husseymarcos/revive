@@ -153,6 +153,9 @@ func scan(root string, skip []string) (dirs, dbs, files []found, err error) {
 		case d.IsDir():
 			dirs = append(dirs, found{rel, info})
 		case info.Mode().IsRegular():
+			if filepath.ToSlash(rel) == manifestName {
+				return fmt.Errorf("%s at the top of %s would clash with Revive's own manifest of the same name: rename it, or add it to skip", manifestName, root)
+			}
 			if server := servers[d.Name()]; server != "" {
 				return fmt.Errorf("%s holds a %s database, and copying its files while it runs can corrupt the backup: dump it to a file and back that up, or add it to skip", cmp.Or(filepath.Dir(rel), "."), server)
 			}
@@ -185,15 +188,16 @@ func scan(root string, skip []string) (dirs, dbs, files []found, err error) {
 	return dirs, dbs, kept, err
 }
 
-// Pack writes everything under root to a tar.gz. Databases go first, so any
-// upload they mention is already on disk when the files are read.
+// Pack writes everything under root to a tar.gz. Databases are copied
+// first and the files are listed only afterwards, so an upload saved while
+// its row is being copied into a database is on disk when the files are
+// listed, and so is in the backup its row is in. Listing the files first
+// (as a single scan does) breaks that promise: the row arrives with the
+// database copy, the upload does not.
 func Pack(ctx context.Context, root string, skip []string, tmp string, out io.Writer) (Manifest, error) {
-	dirs, dbs, files, err := scan(root, skip)
+	dirs, dbs, _, err := scan(root, skip)
 	if err != nil {
 		return nil, err
-	}
-	if len(dbs)+len(files) == 0 {
-		return nil, fmt.Errorf("%s has nothing to back up", root)
 	}
 	zw := gzip.NewWriter(out)
 	tw := tar.NewWriter(zw)
@@ -247,6 +251,14 @@ func Pack(ctx context.Context, root string, skip []string, tmp string, out io.Wr
 		if err = errors.Join(err, os.Remove(copied)); err != nil {
 			return nil, fmt.Errorf("%s: %w", f.rel, err)
 		}
+	}
+	// Only now list the files: everything the databases mention is on disk.
+	_, _, files, err := scan(root, skip)
+	if err != nil {
+		return nil, err
+	}
+	if len(dbs)+len(files) == 0 {
+		return nil, fmt.Errorf("%s has nothing to back up", root)
 	}
 	for _, f := range files {
 		err := add(f, filepath.Join(root, f.rel), false)
