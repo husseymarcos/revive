@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -277,6 +278,144 @@ func TestMail(t *testing.T) {
 	t.Setenv("RESEND_API_KEY", "wrong")
 	if mail(ctx, "x", "x") == nil {
 		t.Error("a refused email looked sent")
+	}
+}
+
+// hookWriter runs f on its first write: the app saving an upload (and its
+// row) while Pack is in the middle of copying databases.
+type hookWriter struct {
+	bytes.Buffer
+	f func()
+}
+
+func (h *hookWriter) Write(p []byte) (int, error) {
+	if h.f != nil {
+		f := h.f
+		h.f = nil
+		f()
+	}
+	return h.Buffer.Write(p)
+}
+
+func TestPackKeepsUploadsSavedWhileDatabasesAreCopied(t *testing.T) {
+	dir, db := liveApp(t)
+	h := &hookWriter{f: func() {
+		put(t, filepath.Join(dir, "uploads/late.webp"), "late")
+		_, err := db.Exec("INSERT INTO orders VALUES('late')")
+		must(t, err)
+	}}
+	_, err := Pack(ctx, dir, nil, t.TempDir(), h)
+	must(t, err)
+	to := t.TempDir()
+	_, err = Unpack(ctx, &h.Buffer, to)
+	must(t, err)
+	r, err := open(filepath.Join(to, "database.sqlite"), false)
+	must(t, err)
+	defer r.Close()
+	var n int
+	must(t, r.QueryRow("SELECT count(*) FROM orders WHERE name='late'").Scan(&n))
+	if n != 1 {
+		t.Fatal("the restored database lost the late row")
+	}
+	if _, err := os.Stat(filepath.Join(to, "uploads/late.webp")); err != nil {
+		t.Fatal("the upload the late row mentions is missing from the backup")
+	}
+}
+
+func TestRootReviveJSONClashesWithTheManifest(t *testing.T) {
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "revive.json"), "{}")
+	put(t, filepath.Join(dir, "a.txt"), "a")
+	s, _ := reviver(t, dir, folderStore(t.TempDir()))
+	if err := s.Run(ctx, []string{"bulto"}, false); err == nil || !strings.Contains(err.Error(), "clash") {
+		t.Errorf("a root revive.json was backed up over the manifest: %v", err)
+	}
+	// Nested, it is just another file.
+	put(t, filepath.Join(dir, "sub/revive.json"), "{}")
+	os.Remove(filepath.Join(dir, "revive.json"))
+	must(t, s.Run(ctx, []string{"bulto"}, false))
+}
+
+func TestFolderStoreMissingDestinationIsAnError(t *testing.T) {
+	gone := folderStore(filepath.Join(t.TempDir(), "mnt/backups"))
+	if _, err := gone.List(ctx, "bulbasaur/bulto"); err == nil {
+		t.Error("a missing destination listed as no backups yet")
+	}
+	file := filepath.Join(t.TempDir(), "archive")
+	put(t, file, "x")
+	if err := gone.Put(ctx, "bulbasaur/bulto/a.tar.gz", file); err == nil {
+		t.Error("a backup was created on the local disk instead of failing")
+	}
+	if _, err := os.Stat(filepath.Join(t.TempDir(), "mnt")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("the missing destination was created")
+	}
+	// An existing destination with no folder for the app yet is just empty.
+	fresh := folderStore(t.TempDir())
+	if keys, err := fresh.List(ctx, "bulbasaur/bulto"); err != nil || keys != nil {
+		t.Errorf("a new app should list empty: %v %v", keys, err)
+	}
+	if keys, err := fresh.List(ctx, "bulbasaur/bulto/"); err != nil || keys != nil {
+		t.Errorf("a trailing slash should still list empty: %v %v", keys, err)
+	}
+}
+
+func TestRunWithNoAppsIsANoOp(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "revive.yml")
+	put(t, file, "machine: m\nto: "+t.TempDir()+"\napps: {}\n")
+	must(t, command(ctx, file, "run", nil))
+}
+
+func TestLoadSecretsCallerEnvironmentWins(t *testing.T) {
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "revive.yml"), "machine: m\nto: /b\napps: {a: {path: /a}}\n")
+	put(t, filepath.Join(dir, "env"), "R2_ACCESS_KEY_ID=file-key\nRESEND_API_KEY=file-mail\n")
+	t.Setenv("R2_ACCESS_KEY_ID", "caller-key")
+	loaded, err := Load(filepath.Join(dir, "revive.yml"))
+	must(t, err)
+	if got := loaded.Secrets.Get("R2_ACCESS_KEY_ID"); got != "caller-key" {
+		t.Errorf("caller environment should win: %q", got)
+	}
+	if got := loaded.Secrets.Get("RESEND_API_KEY"); got != "file-mail" {
+		t.Errorf("the env file should supply the rest: %q", got)
+	}
+	store, err := loaded.Store()
+	must(t, err)
+	if _, ok := store.(folderStore); !ok {
+		t.Errorf("store = %T", store)
+	}
+}
+
+func TestFailedRunReturnsItsLoadedSecrets(t *testing.T) {
+	fakeResend(t)
+	t.Setenv("RESEND_API_KEY", "key")
+	t.Setenv("ALERT_FROM", "a@example.com")
+	t.Setenv("ALERT_TO", "b@example.com")
+	dir := t.TempDir()
+	file := filepath.Join(dir, "revive.yml")
+	put(t, file, "machine: m\nto: "+t.TempDir()+"\napps: {a: {path: /definitely/missing}}\n")
+	loaded, err := runWithLoaded(ctx, file, "run", nil)
+	if err == nil {
+		t.Fatal("a run over a missing app folder should fail")
+	}
+	if loaded == nil || !canMail(loaded.Secrets) {
+		t.Fatal("a failed run should return the keys it loaded, for its alert")
+	}
+	must(t, sendMail(ctx, loaded.Secrets, "Revive: a backup failed on m", err.Error()))
+}
+
+func TestSendMailWithLoadedSecrets(t *testing.T) {
+	got := fakeResend(t)
+	secrets := Secrets{"RESEND_API_KEY": "key", "ALERT_FROM": "a@example.com", "ALERT_TO": "b@example.com"}
+	if !canMail(secrets) {
+		t.Fatal("loaded secrets should be enough to mail")
+	}
+	must(t, sendMail(ctx, secrets, "failed on ivysaur", "bulto: disk full"))
+	if !strings.Contains(*got, "failed on ivysaur") {
+		t.Error(*got)
+	}
+	if canMail(Secrets{"RESEND_API_KEY": "key"}) {
+		t.Error("mail without from/to should not be attempted by canMail")
 	}
 }
 

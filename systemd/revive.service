@@ -5,7 +5,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/revive run
+ExecStart=/usr/local/bin/revive -config /etc/revive/revive.yml run
 PrivateTmp=yes
 Nice=10
 IOSchedulingClass=idle

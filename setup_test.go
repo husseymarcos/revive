@@ -2,6 +2,9 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,6 +126,51 @@ func TestKeysAreCheckedAsTheyAreTyped(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", typed, got, want)
 		}
 	}
+}
+
+func TestSetupPromptStopsWhenCancelled(t *testing.T) {
+	r, w := io.Pipe()
+	defer w.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Ctrl+C, already pressed, before the prompt is answered
+	s := &Setup{In: bufio.NewReader(r), Out: &strings.Builder{}, Ctx: ctx}
+	if _, err := s.ask("Machine name", "server"); !errors.Is(err, errSetupStopped) {
+		t.Errorf("a cancelled prompt hung or answered anyway: %v", err)
+	}
+}
+
+func TestReplacementMachineDoesNotShadowTheOldBackups(t *testing.T) {
+	oldDir, _ := liveApp(t)
+	put(t, filepath.Join(oldDir, "marker.txt"), "old")
+	store := t.TempDir()
+	old, _ := reviver(t, oldDir, folderStore(store))
+	must(t, old.Run(ctx, []string{"bulto"}, false))
+
+	newDir := filepath.Join(t.TempDir(), "bulto")
+	put(t, filepath.Join(newDir, "marker.txt"), "new")
+	s, out, _ := answer(t, "bulbasaur", "2", store, newDir, "", "", "", "", "")
+	must(t, s.Do(ctx))
+	if !strings.Contains(out.String(), "already has backups, so no first backup") {
+		t.Fatalf("no warning about the skipped first backup:\n%s", out)
+	}
+	c, err := LoadConfig(s.Config)
+	must(t, err)
+	r := &Reviver{c, folderStore(store), nil, io.Discard}
+	if n := len(mustBackups(t, r)); n != 1 {
+		t.Fatalf("%d backups, want only the old one", n)
+	}
+	to := filepath.Join(t.TempDir(), "back")
+	must(t, r.Restore(ctx, "bulto", to, ""))
+	if body, err := os.ReadFile(filepath.Join(to, "marker.txt")); err != nil || string(body) != "old" {
+		t.Errorf("restore the newest brought back %q (%v), not the old data", body, err)
+	}
+}
+
+func mustBackups(t *testing.T, r *Reviver) []Backup {
+	t.Helper()
+	all, err := r.Backups(ctx, "bulto")
+	must(t, err)
+	return all
 }
 
 func TestReadOnlyTokenIsExplained(t *testing.T) {

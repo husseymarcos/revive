@@ -5,11 +5,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	_ "embed"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,20 +21,15 @@ import (
 	"golang.org/x/term"
 )
 
-//go:embed systemd/revive.service
-var serviceUnit []byte
-
-//go:embed systemd/revive.timer
-var timerUnit []byte
-
 // Setup asks what Revive needs to know, tests every answer it can, and turns
 // the timer on. Nothing is written until the answers work.
 type Setup struct {
 	In      *bufio.Reader
 	Out     io.Writer
-	Config  string // where to write revive.yml; the keys go beside it, in env
-	Units   string // systemd's folder
-	Volumes string // Docker's volumes
+	Ctx     context.Context // cancelled by Ctrl+C; prompts stop instead of hanging
+	Config  string          // where to write revive.yml; the keys go beside it, in env
+	Units   string          // systemd's folder
+	Volumes string          // Docker's volumes
 	Run     func(name string, args ...string) error
 }
 
@@ -47,27 +40,58 @@ func NewSetup(config string) *Setup {
 			volumes = filepath.Join(root, "volumes")
 		}
 	}
-	return &Setup{bufio.NewReader(os.Stdin), os.Stdout, config, "/etc/systemd/system", volumes,
-		func(name string, args ...string) error {
-			out, err := exec.Command(name, args...).CombinedOutput()
-			if err != nil {
-				return fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, out)
-			}
-			return nil
-		}}
+	return &Setup{
+		In: bufio.NewReader(os.Stdin), Out: os.Stdout, Config: config, Units: defaultUnits, Volumes: volumes,
+		Run: runCommand,
+	}
 }
 
 func (s *Setup) say(format string, args ...any) { fmt.Fprintf(s.Out, format+"\n", args...) }
 
-// ask returns the line typed, or def when it is empty.
+// done is Ctx's cancellation channel, or nil when there is none. Prompts
+// select on it: Ctrl+C cancels the context main passes in, and a prompt
+// blocked reading stdin must stop, not hang until the terminal is killed.
+func (s *Setup) done() <-chan struct{} {
+	if s.Ctx == nil {
+		return nil
+	}
+	return s.Ctx.Done()
+}
+
+var errSetupStopped = errors.New("setup stopped before the end: nothing was changed")
+
+// installedJob is the daily job for this setup's config and units folder.
+func (s *Setup) installedJob() InstalledJob {
+	return InstalledJob{ConfigPath: s.Config, Units: s.Units, Binary: defaultBinary, Run: s.Run}
+}
+
+// ask returns the line typed, or def when it is empty. It stops when the
+// context is cancelled (Ctrl+C) instead of blocking on stdin forever;
+// signal.NotifyContext swallows the signal, so nothing else would end it.
 func (s *Setup) ask(question, def string) (string, error) {
 	if def != "" {
 		question += " [" + def + "]"
 	}
 	fmt.Fprint(s.Out, question+": ")
-	line, err := s.In.ReadString('\n')
+	type result struct {
+		line string
+		err  error
+	}
+	read := make(chan result, 1)
+	go func() {
+		line, err := s.In.ReadString('\n')
+		read <- result{line, err}
+	}()
+	var line string
+	var err error
+	select {
+	case <-s.done():
+		return "", errSetupStopped
+	case r := <-read:
+		line, err = r.line, r.err
+	}
 	if err != nil && (line == "" || !errors.Is(err, io.EOF)) {
-		return "", errors.New("setup stopped before the end: nothing was changed")
+		return "", errSetupStopped
 	}
 	return cmp.Or(strings.TrimSpace(line), def), nil
 }
@@ -78,9 +102,23 @@ func (s *Setup) askSecret(question string) (string, error) {
 		return s.ask(question, "")
 	}
 	fmt.Fprint(s.Out, question+" (hidden): ")
-	b, err := term.ReadPassword(int(os.Stdin.Fd()))
-	fmt.Fprintln(s.Out)
-	return strings.TrimSpace(string(b)), err
+	type result struct {
+		b   []byte
+		err error
+	}
+	read := make(chan result, 1)
+	go func() {
+		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		read <- result{b, err}
+	}()
+	select {
+	case <-s.done():
+		fmt.Fprintln(s.Out)
+		return "", errSetupStopped
+	case r := <-read:
+		fmt.Fprintln(s.Out)
+		return strings.TrimSpace(string(r.b)), r.err
+	}
 }
 
 func (s *Setup) askNumber(question string, def int) (int, error) {
@@ -106,6 +144,12 @@ func (s *Setup) Do(ctx context.Context) error {
 	if _, err := os.Stat(s.Config); err == nil {
 		s.say("Revive is already set up. To add an app, edit %s instead.", s.Config)
 		if v, err := s.ask("Start over and replace it? Backups are kept. (y/N)", "N"); err != nil || !yes(v) {
+			if err == nil {
+				// Keeping the config still refreshes its installed job:
+				// re-running setup is how a custom -config reaches the
+				// units without answering every question again.
+				return s.installedJob().Refresh()
+			}
 			return err
 		}
 	}
@@ -121,7 +165,7 @@ func (s *Setup) Do(ctx context.Context) error {
 		machine = slugify(v)
 	}
 
-	to, env, store, err := s.askStore(ctx, machine)
+	to, secrets, store, err := s.askStore(ctx, machine)
 	if err != nil {
 		return err
 	}
@@ -152,7 +196,10 @@ func (s *Setup) Do(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.install(ctx, machine, to, every, keep, apps, append(env, mail...))
+	for k, v := range mail {
+		secrets[k] = v
+	}
+	return s.install(ctx, machine, to, every, keep, apps, secrets)
 }
 
 func yes(v string) bool { return strings.HasPrefix(strings.ToLower(v), "y") }
@@ -199,7 +246,7 @@ func explain(err error, canRead bool) error {
 	return err
 }
 
-func (s *Setup) askStore(ctx context.Context, machine string) (string, []string, Store, error) {
+func (s *Setup) askStore(ctx context.Context, machine string) (string, Secrets, Store, error) {
 	s.say(`
 Where should the backups go?
   1. Cloudflare R2 (10 GB free)
@@ -244,14 +291,14 @@ Where should the backups go?
 		default:
 			continue
 		}
-		setEnv(env, true)
-		store, err := OpenStore(to)
+		secrets := parseSecrets(env)
+		store, err := OpenStore(to, secrets)
 		if err == nil {
 			err = tryStore(ctx, store, machine)
 		}
 		if err == nil {
 			s.say("  Works: wrote, read and deleted a test file.")
-			return to, env, store, nil
+			return to, secrets, store, nil
 		}
 		s.say("  That did not work: %v\n  Check the values and try again, or press Ctrl+C to stop.", err)
 	}
@@ -418,7 +465,7 @@ func (s *Setup) askApps() ([]namedApp, error) {
 	}
 }
 
-func (s *Setup) askAlerts(ctx context.Context, machine string) ([]string, error) {
+func (s *Setup) askAlerts(ctx context.Context, machine string) (Secrets, error) {
 	s.say("\nRevive can email you when a backup fails, with a free resend.com account.")
 	for {
 		key, err := s.askSecret("Resend API key, or Enter to skip")
@@ -437,18 +484,17 @@ func (s *Setup) askAlerts(ctx context.Context, machine string) ([]string, error)
 		if err != nil {
 			return nil, err
 		}
-		env := []string{"RESEND_API_KEY=" + key, "ALERT_FROM=" + from, "ALERT_TO=" + to}
-		setEnv(env, true)
-		if err := mail(ctx, "Revive is set up on "+machine, "You will get an email like this one if a backup fails."); err == nil {
+		secrets := Secrets{"RESEND_API_KEY": key, "ALERT_FROM": from, "ALERT_TO": to}
+		if err := sendMail(ctx, secrets, "Revive is set up on "+machine, "You will get an email like this one if a backup fails."); err == nil {
 			s.say("  Sent you a test email.")
-			return env, nil
+			return secrets, nil
 		} else {
 			s.say("  That did not work: %v", err)
 		}
 	}
 }
 
-func (s *Setup) install(ctx context.Context, machine, to string, every, keep int, apps []namedApp, env []string) error {
+func (s *Setup) install(ctx context.Context, machine, to string, every, keep int, apps []namedApp, secrets Secrets) error {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "# Revive reads this on every run: edit it and you are done.\n"+
 		"# Every setting: https://github.com/husseymarcos/revive#settings\n\n"+
@@ -464,7 +510,11 @@ func (s *Setup) install(ctx context.Context, machine, to string, every, keep int
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := writePrivate(filepath.Join(dir, "env"), []byte(strings.Join(append(env, ""), "\n"))); err != nil {
+	envBody := ""
+	if lines := secrets.lines(); len(lines) > 0 {
+		envBody = strings.Join(lines, "\n") + "\n"
+	}
+	if err := writePrivate(filepath.Join(dir, "env"), []byte(envBody)); err != nil {
 		return err
 	}
 	if err := writePrivate(s.Config, b.Bytes()); err != nil {
@@ -476,45 +526,55 @@ func (s *Setup) install(ctx context.Context, machine, to string, every, keep int
 	}
 	s.say("\nSaved %s", s.Config)
 
-	if _, err := os.Stat(s.Units); errors.Is(err, fs.ErrNotExist) {
+	job := s.installedJob()
+	if !job.HasSystemd() {
 		s.say("This machine has no systemd: run `revive run` once a day, as root, with cron.")
-	} else {
-		err := errors.Join(
-			os.WriteFile(filepath.Join(s.Units, "revive.service"), serviceUnit, 0o644),
-			os.WriteFile(filepath.Join(s.Units, "revive.timer"), timerUnit, 0o644))
+	} else if err := job.Install(); err != nil {
+		return err
+	}
+	// A failure here must not leave the machine without its timer, so the
+	// timer is enabled whatever the first backup does.
+	var firstErr error
+	if len(apps) > 0 {
+		store, err := OpenStore(config.To, secrets)
 		if err != nil {
-			return err
-		}
-		if err := s.Run("systemctl", "daemon-reload"); err != nil {
-			return err
+			firstErr = err
+		} else {
+			r := &Reviver{config, store, time.Now, s.Out}
+			var saved []string
+			saved, firstErr = r.Saved(ctx)
+			if firstErr == nil {
+				// On a replacement machine an app of the same name may
+				// already have backups. Backing up this machine's folder
+				// first would make that newest backup, and a later
+				// "restore the newest" would bring back this nearly
+				// empty folder instead of the old data. Skip it: the
+				// user restores first, then backs up with -force.
+				var fresh []string
+				for _, a := range apps {
+					if slices.Contains(saved, a.name) {
+						s.say("%s already has backups, so no first backup for it: restore the old one first, then run `sudo revive run -force %s`.", a.name, a.name)
+					} else {
+						fresh = append(fresh, a.name)
+					}
+				}
+				if len(fresh) > 0 {
+					s.say("Taking the first backup...")
+					firstErr = r.Run(ctx, fresh, true)
+				}
+			}
 		}
 	}
-	if len(apps) > 0 {
-		s.say("Taking the first backup...")
-		store, err := OpenStore(config.To)
-		if err != nil {
-			return err
-		}
-		r := &Reviver{config, store, time.Now, s.Out}
-		// A failure here must not leave the machine without its timer.
-		err = r.Run(ctx, r.names(), true)
-		if err := errors.Join(err, s.enable()); err != nil {
-			return err
-		}
-	} else if err := s.enable(); err != nil {
+	if err := errors.Join(firstErr, job.Enable()); err != nil {
 		return err
 	}
 	s.say("\nDone. Revive checks every day which apps are due.\n" +
 		"  sudo revive list      see your backups\n" +
 		"  sudo revive restore   bring one back")
-	return nil
-}
-
-func (s *Setup) enable() error {
-	if _, err := os.Stat(s.Units); err != nil {
-		return nil
+	if len(apps) == 0 {
+		s.say("No apps yet: the daily run will do nothing until you add one to %s.", s.Config)
 	}
-	return s.Run("systemctl", "enable", "--now", "revive.timer")
+	return nil
 }
 
 func writePrivate(file string, body []byte) error {
@@ -524,17 +584,4 @@ func writePrivate(file string, body []byte) error {
 		return err
 	}
 	return os.Rename(tmp, file)
-}
-
-// setEnv applies NAME=value lines. Without force, what the caller set wins.
-func setEnv(lines []string, force bool) {
-	for _, l := range lines {
-		name, value, ok := strings.Cut(strings.TrimSpace(l), "=")
-		if !ok || strings.HasPrefix(name, "#") {
-			continue
-		}
-		if _, set := os.LookupEnv(name); force || !set {
-			os.Setenv(name, value)
-		}
-	}
 }

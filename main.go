@@ -25,6 +25,7 @@ const usage = `Revive backs up your apps, and proves each backup restores.
 revive [-config file] <command>
 
   setup                     answer a few questions and start
+  install-units             rewrite the systemd units for this config (updates run this)
   run [-force] [app...]     back up the apps that are due; -force ignores the interval
   list [app...]             show the backups and when the next one is due
   check [app...]            download the newest backup and test that it restores
@@ -68,10 +69,6 @@ func (s *Reviver) Backups(ctx context.Context, app string) ([]Backup, error) {
 	slices.SortFunc(out, func(a, b Backup) int { return b.At.Compare(a.At) })
 	return out, nil
 }
-
-// nextDue leaves an hour of slack: the timer fires daily, and a backup taken a
-// few seconds after midnight must not push the next one back a whole day.
-func nextDue(last time.Time, every Days) time.Time { return last.Add(every.Duration() - time.Hour) }
 
 func (s *Reviver) Run(ctx context.Context, apps []string, force bool) error {
 	var errs []error
@@ -222,13 +219,20 @@ func (s *Reviver) Restore(ctx context.Context, app, dir, key string) error {
 
 var resend = "https://api.resend.com/emails"
 
-func canMail() bool {
-	return os.Getenv("RESEND_API_KEY") != "" && os.Getenv("ALERT_FROM") != "" && os.Getenv("ALERT_TO") != ""
+func canMail(secrets Secrets) bool {
+	return secrets.Get("RESEND_API_KEY") != "" && secrets.Get("ALERT_FROM") != "" && secrets.Get("ALERT_TO") != ""
 }
 
+// mail sends through the process environment's keys. Production paths use
+// sendMail with the loaded config's secrets; this stays for callers that
+// have not loaded one.
 func mail(ctx context.Context, subject, text string) error {
+	return sendMail(ctx, nil, subject, text)
+}
+
+func sendMail(ctx context.Context, secrets Secrets, subject, text string) error {
 	body, _ := json.Marshal(map[string]any{
-		"from": os.Getenv("ALERT_FROM"), "to": []string{os.Getenv("ALERT_TO")}, "subject": subject, "text": text,
+		"from": secrets.Get("ALERT_FROM"), "to": []string{secrets.Get("ALERT_TO")}, "subject": subject, "text": text,
 	})
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -236,7 +240,7 @@ func mail(ctx context.Context, subject, text string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("RESEND_API_KEY"))
+	req.Header.Set("Authorization", "Bearer "+secrets.Get("RESEND_API_KEY"))
 	req.Header.Set("Content-Type", "application/json")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -288,45 +292,62 @@ func (s *Reviver) pick(names []string) ([]string, error) {
 }
 
 func command(ctx context.Context, file, name string, args []string) error {
+	_, err := runWithLoaded(ctx, file, name, args)
+	return err
+}
+
+// runWithLoaded runs a command and returns what it loaded, so a failed
+// `run` can still mail its alert with the same keys, without loading the
+// config a second time. The config and its keys are loaded together, once.
+func runWithLoaded(ctx context.Context, file, name string, args []string) (*Loaded, error) {
 	switch name {
 	case "version":
 		fmt.Println("Revive backups", version)
-		return nil
-	case "setup", "run", "list", "check", "restore":
+		return nil, nil
+	case "setup", "install-units", "run", "list", "check", "restore":
 	default:
-		return fmt.Errorf("unknown command %q\n\n%s", name, usage)
+		return nil, fmt.Errorf("unknown command %q\n\n%s", name, usage)
 	}
 	if name == "setup" {
 		if os.Geteuid() != 0 {
-			return errors.New("setup needs root: sudo revive setup")
+			return nil, errors.New("setup needs root: sudo revive setup")
 		}
-		return NewSetup(file).Do(ctx)
+		s := NewSetup(file)
+		s.Ctx = ctx
+		return nil, s.Do(ctx)
 	}
-	// The keys sit beside the config, so no command needs them loaded first.
-	env, err := os.ReadFile(filepath.Join(filepath.Dir(file), "env"))
-	if errors.Is(err, os.ErrPermission) {
-		return errors.New("only root can read Revive's keys: use sudo")
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if name == "install-units" {
+		if os.Geteuid() != 0 {
+			return nil, errors.New("install-units needs root: sudo revive install-units")
+		}
+		job := NewInstalledJob(file)
+		if !job.HasSystemd() {
+			fmt.Println("This machine has no systemd: nothing to install.")
+			return nil, nil
+		}
+		if err := job.Refresh(); err != nil {
+			return nil, err
+		}
+		fmt.Println("Revive's systemd units are up to date.")
+		return nil, nil
 	}
-	setEnv(strings.Split(string(env), "\n"), false)
-	config, err := LoadConfig(file)
+	loaded, err := Load(file)
 	if errors.Is(err, os.ErrNotExist) {
-		return errors.New("Revive is not set up yet: sudo revive setup")
+		return nil, errors.New("Revive is not set up yet: sudo revive setup")
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	store, err := OpenStore(config.To)
+	store, err := loaded.Store()
 	if err != nil {
-		return err
+		return loaded, err
 	}
-	s := &Reviver{config, store, time.Now, os.Stdout}
+	s := &Reviver{loaded.Config, store, time.Now, os.Stdout}
 	if name == "restore" {
 		if len(args) < 2 || len(args) > 3 {
-			return errors.New("usage: revive restore <app> <empty folder> [backup]\n`revive list` shows the backups")
+			return loaded, errors.New("usage: revive restore <app> <empty folder> [backup]\n`revive list` shows the backups")
 		}
-		return s.Restore(ctx, args[0], args[1], strings.Join(args[2:], ""))
+		return loaded, s.Restore(ctx, args[0], args[1], strings.Join(args[2:], ""))
 	}
 	flags := flag.NewFlagSet(name, flag.ExitOnError)
 	force := false
@@ -336,17 +357,21 @@ func command(ctx context.Context, file, name string, args []string) error {
 	flags.Parse(args)
 	apps, err := s.pick(flags.Args())
 	if err != nil {
-		return err
+		return loaded, err
 	}
 	switch name {
 	case "run":
 		if len(apps) == 0 {
-			return fmt.Errorf("no apps to back up yet: add one to %s", file)
+			// The installed job's nothing-to-do rule: setup may finish
+			// with no apps (a replacement machine restored first), and
+			// the daily run is then a quiet no-op, not a daily failure.
+			fmt.Fprintf(os.Stdout, "no apps to back up yet: add one to %s\n", file)
+			return loaded, nil
 		}
-		return s.Run(ctx, apps, force)
+		return loaded, s.Run(ctx, apps, force)
 	case "list":
 		if err := s.List(ctx, apps); err != nil || len(flags.Args()) > 0 {
-			return err
+			return loaded, err
 		}
 		saved, err := s.Saved(ctx)
 		for _, app := range saved {
@@ -354,15 +379,15 @@ func command(ctx context.Context, file, name string, args []string) error {
 				fmt.Printf("%s: has backups, but is not in the config\n", app)
 			}
 		}
-		return err
+		return loaded, err
 	case "check":
-		return s.Check(ctx, apps)
+		return loaded, s.Check(ctx, apps)
 	}
-	return nil
+	return loaded, nil
 }
 
 func main() {
-	file := flag.String("config", "/etc/revive/revive.yml", "config file")
+	file := flag.String("config", defaultConfig, "config file")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.Parse()
 	if flag.NArg() == 0 {
@@ -371,20 +396,23 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err := command(ctx, *file, flag.Arg(0), flag.Args()[1:])
+	loaded, err := runWithLoaded(ctx, *file, flag.Arg(0), flag.Args()[1:])
 	if err == nil {
 		return
 	}
 	fmt.Fprintln(os.Stderr, "revive:", err)
 	if flag.Arg(0) == "run" {
 		machine, _ := os.Hostname() // the config itself may be what failed
-		if c, err := LoadConfig(*file); err == nil {
-			machine = c.Machine
+		var secrets Secrets
+		if loaded != nil {
+			machine, secrets = loaded.Machine, loaded.Secrets
+		} else if keys, kerr := loadSecrets(filepath.Join(filepath.Dir(*file), "env")); kerr == nil {
+			secrets = keys
 		}
 		text := err.Error() + "\n\nIt will try again tomorrow. Logs: journalctl -u revive"
-		if !canMail() {
+		if !canMail(secrets) {
 			fmt.Fprintln(os.Stderr, "revive: no email sent: alerts are not set up")
-		} else if err := mail(context.WithoutCancel(ctx), "Revive: a backup failed on "+machine, text); err != nil {
+		} else if err := sendMail(context.WithoutCancel(ctx), secrets, "Revive: a backup failed on "+machine, text); err != nil {
 			fmt.Fprintln(os.Stderr, "revive:", err)
 		}
 	}
