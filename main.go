@@ -59,6 +59,32 @@ func (s *Reviver) Backups(ctx context.Context, app string) ([]Backup, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listing backups: %w", err)
 	}
+	return parseBackups(folder, keys), nil
+}
+
+// AllBackups lists the backups of every app that has any, in the config or
+// not, by app. It asks the store once rather than once per app.
+func (s *Reviver) AllBackups(ctx context.Context) (map[string][]Backup, error) {
+	keys, err := s.Store.ListApps(ctx, s.Machine)
+	if err != nil {
+		return nil, fmt.Errorf("listing backups: %w", err)
+	}
+	byApp := map[string][]string{}
+	for _, k := range keys {
+		if app, _, ok := strings.Cut(strings.TrimPrefix(k, s.Machine+"/"), "/"); ok && slug.MatchString(app) {
+			byApp[app] = append(byApp[app], k)
+		}
+	}
+	all := map[string][]Backup{}
+	for app, keys := range byApp {
+		if backups := parseBackups(s.Machine+"/"+app, keys); len(backups) > 0 {
+			all[app] = backups
+		}
+	}
+	return all, nil
+}
+
+func parseBackups(folder string, keys []string) []Backup {
 	var out []Backup
 	for _, k := range keys {
 		name, ok := strings.CutSuffix(strings.TrimPrefix(k, folder+"/"), suffix)
@@ -67,12 +93,22 @@ func (s *Reviver) Backups(ctx context.Context, app string) ([]Backup, error) {
 		}
 	}
 	slices.SortFunc(out, func(a, b Backup) int { return b.At.Compare(a.At) })
-	return out, nil
+	return out
 }
 
 func (s *Reviver) Run(ctx context.Context, apps []string, force bool) error {
+	var all map[string][]Backup
+	if !force && len(apps) > 1 {
+		// On an error, each app lists its own backups and reports what is wrong.
+		all, _ = s.AllBackups(ctx)
+	}
 	var errs []error
 	for _, app := range apps {
+		// Only good enough to skip an app. One that is due lists its backups
+		// again: the apps before it may have taken hours.
+		if !force && s.notDue(app, all[app]) {
+			continue
+		}
 		if err := s.backUp(ctx, app, force); err != nil {
 			err = fmt.Errorf("%s: %w", app, err)
 			fmt.Fprintln(s.Out, "FAILED", err)
@@ -82,19 +118,29 @@ func (s *Reviver) Run(ctx context.Context, apps []string, force bool) error {
 	return errors.Join(errs...)
 }
 
+// notDue reports, and says, that an app's newest backup is recent enough.
+func (s *Reviver) notDue(app string, backups []Backup) bool {
+	if len(backups) == 0 {
+		return false
+	}
+	due := nextDue(backups[0].At, s.Apps[app].Every)
+	if !s.Now().Before(due) {
+		return false
+	}
+	fmt.Fprintf(s.Out, "%s: next backup %s\n", app, due.Format(time.DateOnly))
+	return true
+}
+
 func (s *Reviver) backUp(ctx context.Context, app string, force bool) error {
 	a := s.Apps[app]
 	old, err := s.Backups(ctx, app)
 	if err != nil {
 		return err
 	}
-	now := s.Now().UTC()
-	if len(old) > 0 && !force {
-		if due := nextDue(old[0].At, a.Every); now.Before(due) {
-			fmt.Fprintf(s.Out, "%s: next backup %s\n", app, due.Format(time.DateOnly))
-			return nil
-		}
+	if !force && s.notDue(app, old) {
+		return nil
 	}
+	now := s.Now().UTC()
 
 	tmp, err := os.MkdirTemp("", "revive-")
 	if err != nil {
@@ -172,21 +218,31 @@ func (s *Reviver) Check(ctx context.Context, apps []string) error {
 	return errors.Join(errs...)
 }
 
-func (s *Reviver) List(ctx context.Context, apps []string) error {
+// List shows the apps' backups, and with others, which apps have backups but
+// are not in the config.
+func (s *Reviver) List(ctx context.Context, apps []string, others bool) error {
+	all, err := s.AllBackups(ctx)
+	if err != nil {
+		return err
+	}
 	for _, app := range apps {
-		all, err := s.Backups(ctx, app)
-		if err != nil {
-			return fmt.Errorf("%s: %w", app, err)
-		}
+		backups := all[app]
 		next := "now"
-		if len(all) > 0 {
-			if due := nextDue(all[0].At, s.Apps[app].Every); due.After(s.Now()) {
+		if len(backups) > 0 {
+			if due := nextDue(backups[0].At, s.Apps[app].Every); due.After(s.Now()) {
 				next = due.Format(time.DateOnly)
 			}
 		}
 		fmt.Fprintf(s.Out, "%s: every %dd, keeps %d, next %s\n", app, s.Apps[app].Every, s.Apps[app].Keep, next)
-		for _, b := range all {
+		for _, b := range backups {
 			fmt.Fprintf(s.Out, "  %s\n", b.Key)
+		}
+	}
+	if others {
+		for _, app := range slices.Sorted(maps.Keys(all)) {
+			if s.Apps[app] == nil {
+				fmt.Fprintf(s.Out, "%s: has backups, but is not in the config\n", app)
+			}
 		}
 	}
 	return nil
@@ -256,27 +312,10 @@ func sendMail(ctx context.Context, secrets Secrets, subject, text string) error 
 
 func (s *Reviver) names() []string { return slices.Sorted(maps.Keys(s.Apps)) }
 
-// Saved lists the apps with a folder in the store, in the config or not.
+// Saved lists the apps with backups in the store, in the config or not.
 func (s *Reviver) Saved(ctx context.Context) ([]string, error) {
-	keys, err := s.Store.List(ctx, s.Machine)
-	if err != nil {
-		return nil, err
-	}
-	var apps []string
-	for _, k := range keys {
-		app := strings.Trim(strings.TrimPrefix(k, s.Machine+"/"), "/")
-		if !slug.MatchString(app) {
-			continue
-		}
-		all, err := s.Backups(ctx, app)
-		if err != nil {
-			return nil, err
-		}
-		if len(all) > 0 {
-			apps = append(apps, app)
-		}
-	}
-	return apps, nil
+	all, err := s.AllBackups(ctx)
+	return slices.Sorted(maps.Keys(all)), err
 }
 
 func (s *Reviver) pick(names []string) ([]string, error) {
@@ -370,16 +409,7 @@ func runWithLoaded(ctx context.Context, file, name string, args []string) (*Load
 		}
 		return loaded, s.Run(ctx, apps, force)
 	case "list":
-		if err := s.List(ctx, apps); err != nil || len(flags.Args()) > 0 {
-			return loaded, err
-		}
-		saved, err := s.Saved(ctx)
-		for _, app := range saved {
-			if s.Apps[app] == nil {
-				fmt.Printf("%s: has backups, but is not in the config\n", app)
-			}
-		}
-		return loaded, err
+		return loaded, s.List(ctx, apps, flags.NArg() == 0)
 	case "check":
 		return loaded, s.Check(ctx, apps)
 	}

@@ -34,7 +34,10 @@ type Entry struct {
 type Manifest map[string]Entry
 
 func open(file string, readOnly bool) (*sql.DB, error) {
-	u := url.URL{Scheme: "file", Path: file, RawQuery: "_pragma=busy_timeout(10000)"}
+	// The integrity check looks up every index entry in its table. SQLite's
+	// default 2 MB cache turns most of those into a read from the file, so
+	// allow 64 MB (cache_size counts KiB when negative).
+	u := url.URL{Scheme: "file", Path: file, RawQuery: "_pragma=busy_timeout(10000)&_pragma=cache_size(-64000)"}
 	if readOnly {
 		u.RawQuery += "&mode=ro"
 	}
@@ -71,18 +74,25 @@ func copyDatabase(ctx context.Context, from, to string) error {
 	})
 }
 
-func checkDatabase(ctx context.Context, file string) error {
+// The checks SQLite offers. Only the full one compares every index with its
+// table, which is most of its cost.
+const (
+	fullCheck  = "integrity_check"
+	quickCheck = "quick_check"
+)
+
+func checkDatabase(ctx context.Context, file, check string) error {
 	db, err := open(file, false)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	var result string
-	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check(1)").Scan(&result); err != nil {
+	if err := db.QueryRowContext(ctx, "PRAGMA "+check+"(1)").Scan(&result); err != nil {
 		return err
 	}
 	if result != "ok" {
-		return fmt.Errorf("integrity check: %s", result)
+		return fmt.Errorf("%s: %s", check, result)
 	}
 	// Leaves the copy as one file, with no -wal beside it.
 	return db.QueryRowContext(ctx, "PRAGMA journal_mode=DELETE").Scan(&result)
@@ -199,7 +209,12 @@ func Pack(ctx context.Context, root string, skip []string, tmp string, out io.Wr
 	if err != nil {
 		return nil, err
 	}
-	zw := gzip.NewWriter(out)
+	// The fastest level takes about a third of the default's time on a
+	// database. Plain text comes out somewhat larger, some databases smaller.
+	zw, err := gzip.NewWriterLevel(out, gzip.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
 	tw := tar.NewWriter(zw)
 	m := Manifest{}
 
@@ -243,7 +258,7 @@ func Pack(ctx context.Context, root string, skip []string, tmp string, out io.Wr
 		copied := filepath.Join(tmp, "copy.sqlite")
 		err := copyDatabase(ctx, filepath.Join(root, f.rel), copied)
 		if err == nil {
-			err = checkDatabase(ctx, copied)
+			err = checkDatabase(ctx, copied, fullCheck)
 		}
 		if err == nil {
 			err = add(f, copied, true)
@@ -284,7 +299,8 @@ func Pack(ctx context.Context, root string, skip []string, tmp string, out io.Wr
 }
 
 // Unpack restores an archive into dir and proves it: every file must match the
-// manifest's hash and every database must pass SQLite's integrity check.
+// manifest's hash and every database must pass SQLite's quick check. The full
+// check would add nothing: Pack ran it on these very bytes, as the hash shows.
 func Unpack(ctx context.Context, in io.Reader, dir string) (Manifest, error) {
 	zr, err := gzip.NewReader(in)
 	if err != nil {
@@ -344,7 +360,7 @@ func Unpack(ctx context.Context, in io.Reader, dir string) (Manifest, error) {
 			return nil, fmt.Errorf("%s does not match its hash", name)
 		}
 		if e.SQLite {
-			if err := checkDatabase(ctx, filepath.Join(dir, filepath.FromSlash(name))); err != nil {
+			if err := checkDatabase(ctx, filepath.Join(dir, filepath.FromSlash(name)), quickCheck); err != nil {
 				return nil, fmt.Errorf("%s: %w", name, err)
 			}
 		}
