@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -16,6 +17,8 @@ import (
 // Store keeps archives under keys like "bulbasaur/bulto/20261221T163732Z.tar.gz".
 type Store interface {
 	List(ctx context.Context, folder string) ([]string, error)
+	// ListApps lists what is in every app's folder of a machine, at once.
+	ListApps(ctx context.Context, machine string) ([]string, error)
 	Put(ctx context.Context, key, file string) error
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 	Delete(ctx context.Context, key string) error
@@ -65,12 +68,21 @@ func folderPrefix(folder string) string {
 }
 
 func (s *bucketStore) List(ctx context.Context, folder string) ([]string, error) {
+	return s.list(ctx, folder, false)
+}
+
+// ListApps takes one request per 1000 keys, however many apps there are.
+func (s *bucketStore) ListApps(ctx context.Context, machine string) ([]string, error) {
+	return s.list(ctx, machine, true)
+}
+
+func (s *bucketStore) list(ctx context.Context, folder string, recursive bool) ([]string, error) {
 	prefix := folderPrefix(folder)
 	if prefix != "" {
 		prefix += "/"
 	}
 	var keys []string
-	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: prefix}) {
+	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: recursive}) {
 		if o.Err != nil {
 			return nil, o.Err
 		}
@@ -130,6 +142,30 @@ func (s folderStore) List(_ context.Context, folder string) ([]string, error) {
 		} else {
 			keys = append(keys, folder+"/"+e.Name())
 		}
+	}
+	return keys, nil
+}
+
+func (s folderStore) ListApps(ctx context.Context, machine string) ([]string, error) {
+	folders, err := s.List(ctx, machine)
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, folder := range folders {
+		// Stat, not the directory entry: an app's folder may be a symlink.
+		st, err := os.Stat(filepath.Join(string(s), filepath.FromSlash(folder)))
+		if !slug.MatchString(path.Base(folder)) || err == nil && !st.IsDir() {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		in, err := s.List(ctx, folder)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, in...)
 	}
 	return keys, nil
 }

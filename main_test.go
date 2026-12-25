@@ -113,6 +113,53 @@ func TestBackUpAndRestoreALiveApp(t *testing.T) {
 	}
 }
 
+// Every request to R2 is a round trip, so listing must not cost one per app.
+func TestListingAsksTheBucketOnce(t *testing.T) {
+	requests := 0
+	s3 := gofakes3.New(s3mem.New()).Server()
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		s3.ServeHTTP(w, r)
+	}))
+	defer fake.Close()
+	client, err := minio.New(strings.TrimPrefix(fake.URL, "http://"), &minio.Options{Creds: credentials.NewStaticV4("id", "secret", ""), Region: "auto"})
+	must(t, err)
+	must(t, client.MakeBucket(ctx, "backups", minio.MakeBucketOptions{}))
+
+	for name, store := range map[string]Store{"folder": folderStore(t.TempDir()), "s3": &bucketStore{client, "backups"}} {
+		t.Run(name, func(t *testing.T) {
+			dir, _ := liveApp(t)
+			s, _ := reviver(t, dir, store)
+			for _, app := range []string{"blog", "gone", "shop"} {
+				s.Apps[app] = s.Apps["bulto"]
+			}
+			must(t, s.Run(ctx, s.names(), false))
+			delete(s.Apps, "gone")
+			// Neither is an app's backup.
+			file := filepath.Join(t.TempDir(), "x")
+			put(t, file, "x")
+			must(t, store.Put(ctx, "bulbasaur/notes", file))
+			must(t, store.Put(ctx, "bulbasaur/empty/notes.txt", file))
+
+			var out strings.Builder
+			s.Out = &out
+			requests = 0
+			must(t, s.List(ctx, s.names(), true))
+			if got := strings.Count(out.String(), suffix); got != 3 || !strings.Contains(out.String(), "gone: has backups") || strings.Contains(out.String(), "empty") {
+				t.Errorf("list:\n%s", out.String())
+			}
+			out.Reset()
+			must(t, s.Run(ctx, s.names(), false))
+			if got := strings.Count(out.String(), "next backup"); got != 3 {
+				t.Errorf("run with nothing due:\n%s", out.String())
+			}
+			if name == "s3" && requests != 2 {
+				t.Errorf("list and run made %d requests, want 1 each", requests)
+			}
+		})
+	}
+}
+
 func TestInterval(t *testing.T) {
 	dir, _ := liveApp(t)
 	s, now := reviver(t, dir, folderStore(t.TempDir()))
@@ -223,6 +270,22 @@ func TestCorruptDatabaseIsReported(t *testing.T) {
 	s, _ := reviver(t, dir, folderStore(t.TempDir()))
 	if s.Run(ctx, []string{"bulto"}, false) == nil || count(t, s) != 0 {
 		t.Error("a corrupt database was backed up as good")
+	}
+}
+
+// Only the full check notices this, and a restore relies on Pack having run it.
+func TestIndexThatDisagreesWithItsTableIsReported(t *testing.T) {
+	dir, db := liveApp(t)
+	for _, q := range []string{
+		"CREATE TABLE t(a, b)", "INSERT INTO t VALUES(1, 2)", "CREATE INDEX i ON t(a)",
+		"PRAGMA writable_schema=ON", "UPDATE sqlite_schema SET sql='CREATE INDEX i ON t(b)' WHERE name='i'",
+	} {
+		_, err := db.Exec(q)
+		must(t, err)
+	}
+	s, _ := reviver(t, dir, folderStore(t.TempDir()))
+	if err := s.Run(ctx, []string{"bulto"}, false); err == nil || !strings.Contains(err.Error(), fullCheck) || count(t, s) != 0 {
+		t.Errorf("a database with a wrong index was backed up as good: %v", err)
 	}
 }
 
