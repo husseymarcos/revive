@@ -260,6 +260,11 @@ func (s *Reviver) Restore(ctx context.Context, app, dir, key string) error {
 	if i < 0 || i >= len(all) {
 		return fmt.Errorf("%s has no such backup: see `revive list %s`", app, app)
 	}
+	if st, err := os.Stat(dir); err == nil && !st.IsDir() {
+		return fmt.Errorf("%s is a file, not a folder", dir)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -269,6 +274,15 @@ func (s *Reviver) Restore(ctx context.Context, app, dir, key string) error {
 	m, err := s.unpack(ctx, all[i], dir)
 	if err == nil {
 		fmt.Fprintf(s.Out, "restored %s into %s: %d files, all verified\n", all[i].Key, dir, len(m))
+		return nil
+	}
+	// The folder was empty when this restore began, so everything now in
+	// it is this attempt's partial output. Take it away: the folder is
+	// empty again, and an immediate retry is possible.
+	if entries, rerr := os.ReadDir(dir); rerr == nil {
+		for _, e := range entries {
+			os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
 	}
 	return err
 }
@@ -327,7 +341,39 @@ func (s *Reviver) pick(names []string) ([]string, error) {
 	if len(names) == 0 {
 		names = s.names()
 	}
-	return names, nil
+	// `revive run shop shop` is one request, not two backups.
+	seen := map[string]bool{}
+	out := names[:0]
+	for _, n := range names {
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// lockRun takes the run lock beside the config, without waiting. The
+// daily timer and a hand-run `revive run` must not back up the same app
+// at once: their uploads and pruning would race. If the lock file cannot
+// be opened at all (an unusual config folder), the run proceeds unlocked
+// rather than not at all; only actual contention is an error.
+func lockRun(file string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(file), "revive.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}, nil
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errors.New("a backup run is already in progress: wait for it, or check with `revive list`")
+		}
+		return func() {}, nil // locking unsupported here: run unlocked rather than not at all
+	}
+	return func() {
+		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+	}, nil
 }
 
 func command(ctx context.Context, file, name string, args []string) error {
@@ -407,6 +453,11 @@ func runWithLoaded(ctx context.Context, file, name string, args []string) (*Load
 			fmt.Fprintf(os.Stdout, "no apps to back up yet: add one to %s\n", file)
 			return loaded, nil
 		}
+		unlock, err := lockRun(file)
+		if err != nil {
+			return loaded, err
+		}
+		defer unlock()
 		return loaded, s.Run(ctx, apps, force)
 	case "list":
 		return loaded, s.List(ctx, apps, flags.NArg() == 0)

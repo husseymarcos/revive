@@ -41,6 +41,7 @@ sudo revive list                    # your backups, and when the next one is due
 sudo revive run -force shop         # back up now, before a risky change
 sudo revive check                   # test the newest backup of every app again
 sudo revive restore shop /root/shop # the newest one, into an empty folder
+sudo revive restore shop /root/shop-old myserver/shop/20260101T060000Z.tar.gz # a named one; `list` shows the keys
 ```
 
 `restore` never writes over an app. To bring one back: restore into a new folder, stop the app, move its old data aside, copy the restored files in with `cp -a`, and start the app.
@@ -49,7 +50,7 @@ sudo revive restore shop /root/shop # the newest one, into an empty folder
 
 ## Settings
 
-Setup writes `/etc/revive/revive.yml`. Edit it to add an app or change anything; the next run picks it up.
+Setup writes `/etc/revive/revive.yml`. Edit it to add an app or change anything; the next run picks it up. Ready-made copies are in [examples/folder.yml](examples/folder.yml) (folder destination) and [examples/r2.yml](examples/r2.yml) (Cloudflare R2); the tests load both, so they stay valid.
 
 ```yaml
 machine: myserver
@@ -83,6 +84,10 @@ apps:
 - **Backups are not encrypted by Revive.** Keep the bucket private.
 - **Machines can share a bucket:** backups are stored as `<machine>/<app>/<date>.tar.gz`. But a key opens its whole bucket, so give a machine you trust less its own.
 - **Without systemd,** setup still works, and you run `revive run` once a day with cron.
+- **One run at a time.** A second `revive run` while one is going stops with "already in progress" instead of racing its uploads and pruning.
+- **Odd files stop a backup.** A symlink, FIFO or other non-regular file inside an app folder is refused; add it to that app's `skip`. The app folder itself may be a symlink, that one is fine.
+- **A failed restore leaves the folder empty,** ready to try again: nothing half-restored is left behind, and `restore` still never overwrites existing files.
+- **Packing needs room in `$TMPDIR`** (default `/tmp`) for one whole archive at a time, next to wherever the destination is.
 
 ## Update or remove
 
@@ -95,6 +100,24 @@ sudo rm -r /etc/revive /etc/systemd/system/revive.* /usr/local/bin/revive
 
 ## Develop
 
-`go test ./...` runs the tests. Pushing a tag such as `v0.1.0` publishes a release.
+`go test ./...` runs everything: the behaviour tests, the stress and edge-case suite (`go test -run TestStress`) and the binary end-to-end tests (`go test -run TestCLI`, which builds the real binary and checks its exit codes). CI also checks `gofmt`, `go vet` and shellcheck.
+
+Benchmarks pack, unpack and check generated fixtures built from seeded filler, so the inputs are identical on every machine; only the timings are yours:
+
+```sh
+go test -run '^$' -bench . -benchmem -count=1                       # all six
+go test -run '^$' -bench BenchmarkPackSmallApp -benchtime 3x        # one, a few runs
+```
+
+| Benchmark | Fixture |
+| --- | --- |
+| `BenchmarkPackSmallApp` | 200-row database, one 64 KiB upload |
+| `BenchmarkPackManyFiles` | 1,000 files of 4 KiB in 10 folders |
+| `BenchmarkPackLargeFile` | one 16 MiB file |
+| `BenchmarkUnpackSmallApp` | the small app's archive, restored fresh each run |
+| `BenchmarkSQLiteFullCheck` | `integrity_check` on a 5,000-row database |
+| `BenchmarkParseBackups` | 2,000 backup keys |
+
+Pushing a tag such as `v0.1.0` publishes a release.
 
 [MIT](LICENSE)

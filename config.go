@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,6 +24,11 @@ func (d *Days) UnmarshalYAML(n *yaml.Node) error {
 	i, err := strconv.Atoi(v)
 	if !ok || err != nil || i < 1 {
 		return fmt.Errorf("line %d: %q is not an interval: write whole days, like 14d", n.Line, n.Value)
+	}
+	// A Duration overflows at about 106751 days and wraps negative, which
+	// would make every backup forever due. No schedule needs a century.
+	if i > 36500 {
+		return fmt.Errorf("line %d: %q is too many days: at most 36500d", n.Line, n.Value)
 	}
 	*d = Days(i)
 	return nil
@@ -56,7 +63,20 @@ func LoadConfig(file string) (*Config, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true) // a typo must not silently fall back to a default
 	if err := dec.Decode(c); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%s: empty config file", file)
+		}
 		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	// A second document would otherwise be ignored without a word.
+	var extra any
+	if err := dec.Decode(&extra); err == nil {
+		return nil, fmt.Errorf("%s: more than one document: keep the whole config in one", file)
+	} else if !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	if c.Keep < 0 {
+		return nil, fmt.Errorf("%s: keep must be at least 1", file)
 	}
 	if c.To == "" {
 		return nil, fmt.Errorf("%s: `to` is required", file)
