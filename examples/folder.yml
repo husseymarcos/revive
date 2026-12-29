@@ -1,0 +1,15 @@
+# Revive config with backups in a folder: a mounted disk or a network
+# share that is not on this machine's own disk. Copy to
+# /etc/revive/revive.yml, adjust, then run: sudo revive run
+machine: myserver
+to: /mnt/backups
+every: 1d
+keep: 14
+
+apps:
+  shop:
+    path: /var/lib/docker/volumes/shop_storage/_data
+  blog:
+    path: /srv/blog
+    every: 14d
+    skip: [cache, "*.log"]

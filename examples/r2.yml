@@ -1,0 +1,18 @@
+# Revive config with backups in Cloudflare R2. Copy to
+# /etc/revive/revive.yml, adjust, then run: sudo revive run
+# The R2 keys themselves go in /etc/revive/env (root only):
+#   R2_ACCOUNT_ID=...
+#   R2_ACCESS_KEY_ID=...
+#   R2_SECRET_ACCESS_KEY=...
+machine: myserver
+to: r2://revive
+every: 1d
+keep: 14
+
+apps:
+  shop:
+    path: /var/lib/docker/volumes/shop_storage/_data
+  blog:
+    path: /srv/blog
+    every: 14d
+    skip: [cache, "*.log"]

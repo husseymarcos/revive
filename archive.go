@@ -205,6 +205,9 @@ func scan(root string, skip []string) (dirs, dbs, files []found, err error) {
 // (as a single scan does) breaks that promise: the row arrives with the
 // database copy, the upload does not.
 func Pack(ctx context.Context, root string, skip []string, tmp string, out io.Writer) (Manifest, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	dirs, dbs, _, err := scan(root, skip)
 	if err != nil {
 		return nil, err
@@ -245,6 +248,9 @@ func Pack(ctx context.Context, root string, skip []string, tmp string, out io.Wr
 	}
 
 	for _, d := range dirs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		h, err := tar.FileInfoHeader(d.info, "")
 		if err != nil {
 			return nil, err
@@ -255,6 +261,9 @@ func Pack(ctx context.Context, root string, skip []string, tmp string, out io.Wr
 		}
 	}
 	for _, f := range dbs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		copied := filepath.Join(tmp, "copy.sqlite")
 		err := copyDatabase(ctx, filepath.Join(root, f.rel), copied)
 		if err == nil {
@@ -263,7 +272,10 @@ func Pack(ctx context.Context, root string, skip []string, tmp string, out io.Wr
 		if err == nil {
 			err = add(f, copied, true)
 		}
-		if err = errors.Join(err, os.Remove(copied)); err != nil {
+		if rerr := os.Remove(copied); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			err = errors.Join(err, rerr)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f.rel, err)
 		}
 	}
@@ -276,6 +288,9 @@ func Pack(ctx context.Context, root string, skip []string, tmp string, out io.Wr
 		return nil, fmt.Errorf("%s has nothing to back up", root)
 	}
 	for _, f := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		err := add(f, filepath.Join(root, f.rel), false)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // deleted by the app since the scan
@@ -302,6 +317,9 @@ func Pack(ctx context.Context, root string, skip []string, tmp string, out io.Wr
 // manifest's hash and every database must pass SQLite's quick check. The full
 // check would add nothing: Pack ran it on these very bytes, as the hash shows.
 func Unpack(ctx context.Context, in io.Reader, dir string) (Manifest, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	zr, err := gzip.NewReader(in)
 	if err != nil {
 		return nil, err
@@ -318,7 +336,19 @@ func Unpack(ctx context.Context, in io.Reader, dir string) (Manifest, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Pack writes only folders and regular files. Anything else (a
+		// link, a device) is not a backup Revive made, and taking it for
+		// a file would silently store the wrong thing.
+		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA && h.Typeflag != tar.TypeDir {
+			return nil, fmt.Errorf("unsupported entry in archive: %q", h.Name)
+		}
 		if h.Name == manifestName {
+			if m != nil {
+				return nil, fmt.Errorf("the archive has more than one manifest")
+			}
 			if err := json.NewDecoder(tr).Decode(&m); err != nil {
 				return nil, fmt.Errorf("manifest: %w", err)
 			}
@@ -349,6 +379,12 @@ func Unpack(ctx context.Context, in io.Reader, dir string) (Manifest, error) {
 		}
 		sums[h.Name] = hex.EncodeToString(sum.Sum(nil))
 	}
+	// The tar reader stops at the archive's end marks, before the gzip
+	// stream's own checksum: read to the end of the stream, so a cut or
+	// corrupted tail is an error here, not a silent pass.
+	if _, err := io.Copy(io.Discard, zr); err != nil {
+		return nil, err
+	}
 	if len(m) == 0 {
 		return nil, errors.New("the archive has no manifest: it is incomplete")
 	}
@@ -356,7 +392,14 @@ func Unpack(ctx context.Context, in io.Reader, dir string) (Manifest, error) {
 		return nil, fmt.Errorf("the archive holds %d files and its manifest lists %d", len(sums), len(m))
 	}
 	for name, e := range m {
-		if sums[name] != e.SHA256 {
+		// The manifest is checked as strictly as the archive's own paths:
+		// a name that escapes dir must never reach the database check
+		// below, and a name the archive does not hold is not a match,
+		// however empty a hash may look.
+		if !filepath.IsLocal(filepath.FromSlash(name)) {
+			return nil, fmt.Errorf("unsafe path in manifest: %q", name)
+		}
+		if got, ok := sums[name]; !ok || got != e.SHA256 {
 			return nil, fmt.Errorf("%s does not match its hash", name)
 		}
 		if e.SQLite {

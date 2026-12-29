@@ -94,10 +94,15 @@ WantedBy=timers.target
 }
 
 func quoteUnitArg(arg string) string {
-	if arg != "" && !strings.ContainsAny(arg, " \t\"") {
-		return arg
+	// systemd expands %-specifiers in ExecStart even inside quotes, so a
+	// config path holding one must double it to stay literal.
+	escaped := strings.ReplaceAll(arg, "%", "%%")
+	if arg != "" && !strings.ContainsAny(arg, " \t\"'") {
+		return escaped
 	}
-	return "\"" + strings.ReplaceAll(strings.ReplaceAll(arg, "\\", "\\\\"), "\"", "\\\"") + "\""
+	escaped = strings.ReplaceAll(escaped, "\\", "\\\\")
+	escaped = strings.ReplaceAll(escaped, "\"", "\\\"")
+	return "\"" + escaped + "\""
 }
 
 // Install writes both units and reloads systemd. Without systemd it does

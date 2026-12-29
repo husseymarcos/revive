@@ -33,6 +33,9 @@ func OpenStore(to string, secrets ...Secrets) (Store, error) {
 		keys = secrets[0]
 	}
 	if bucket, ok := strings.CutPrefix(to, "r2://"); ok {
+		if bucket == "" || strings.ContainsAny(bucket, "/ \t\r\n") {
+			return nil, fmt.Errorf("`to` is %q: use r2://bucket or an absolute path", to)
+		}
 		var missing []string
 		env := func(name string) string {
 			v := keys.Get(name)
@@ -106,6 +109,19 @@ func (s *bucketStore) Delete(ctx context.Context, key string) error {
 
 type folderStore string
 
+// folderJoin joins a key onto the store root, refusing anything that
+// would land outside it. Revive's own keys cannot escape, but a store
+// should not have to trust its callers to keep that true.
+func folderJoin(root, key string) (string, error) {
+	rel := filepath.Clean(filepath.FromSlash(key))
+	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("unsafe store key %q", key)
+	}
+	return filepath.Join(root, rel), nil
+}
+
+func (s folderStore) join(key string) (string, error) { return folderJoin(string(s), key) }
+
 // destination is the folder-store root, checked on every use: a missing
 // destination (an unmounted backup disk, say) is an error, never an empty
 // destination to be quietly recreated on this machine's own disk, where
@@ -128,7 +144,11 @@ func (s folderStore) List(_ context.Context, folder string) ([]string, error) {
 		return nil, err
 	}
 	folder = folderPrefix(folder)
-	entries, err := os.ReadDir(filepath.Join(string(s), filepath.FromSlash(folder)))
+	dir, err := s.join(folder)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -154,12 +174,21 @@ func (s folderStore) ListApps(ctx context.Context, machine string) ([]string, er
 	var keys []string
 	for _, folder := range folders {
 		// Stat, not the directory entry: an app's folder may be a symlink.
-		st, err := os.Stat(filepath.Join(string(s), filepath.FromSlash(folder)))
-		if !slug.MatchString(path.Base(folder)) || err == nil && !st.IsDir() {
+		// One that points nowhere (a dangling symlink, a folder being
+		// renamed) must not stop the other apps from listing.
+		p, jerr := s.join(folder)
+		if jerr != nil {
 			continue
 		}
+		st, err := os.Stat(p)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			return nil, err
+		}
+		if !slug.MatchString(path.Base(folder)) || !st.IsDir() {
+			continue
 		}
 		in, err := s.List(ctx, folder)
 		if err != nil {
@@ -174,7 +203,10 @@ func (s folderStore) Put(_ context.Context, key, file string) error {
 	if err := s.destination(); err != nil {
 		return err
 	}
-	target := filepath.Join(string(s), key)
+	target, err := s.join(key)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return err
 	}
@@ -183,21 +215,40 @@ func (s folderStore) Put(_ context.Context, key, file string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(target+".part", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	// A unique temporary name, in the same folder so the rename is atomic:
+	// two uploads of one key must not write through each other's file.
+	out, err := os.CreateTemp(filepath.Dir(target), ".revive-part-*")
 	if err != nil {
 		return err
 	}
+	part := out.Name()
 	_, err = io.Copy(out, in)
 	if err = errors.Join(err, out.Sync(), out.Close()); err != nil {
-		return errors.Join(err, os.Remove(target+".part"))
+		return errors.Join(err, os.Remove(part))
 	}
-	return os.Rename(target+".part", target)
+	if err := os.Rename(part, target); err != nil {
+		return errors.Join(err, os.Remove(part))
+	}
+	return nil
 }
 
 func (s folderStore) Get(_ context.Context, key string) (io.ReadCloser, error) {
-	return os.Open(filepath.Join(string(s), key))
+	target, err := s.join(key)
+	if err != nil {
+		return nil, err
+	}
+	return os.Open(target)
 }
 
 func (s folderStore) Delete(_ context.Context, key string) error {
-	return os.Remove(filepath.Join(string(s), key))
+	target, err := s.join(key)
+	if err != nil {
+		return err
+	}
+	// Deleting what is already gone is not a failure, here as on R2:
+	// pruning races a folder someone tidied by hand.
+	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
